@@ -1,0 +1,355 @@
+import {
+  BadRequestException,
+  Body,
+  Controller,
+  Delete,
+  Get,
+  Param,
+  Patch,
+  Post,
+  Req,
+  UseGuards,
+  UploadedFile,
+  UseInterceptors,
+} from "@nestjs/common";
+import { ConfigService } from "@nestjs/config";
+import { FileInterceptor } from "@nestjs/platform-express";
+import { MediaService, type UploadedImage } from "../media/media.service";
+import { advertiserMediaFolder, belongsToAdvertiserAd } from "../media/r2-object-key";
+import { signedPreviewUrl } from "../media/preview-signature";
+import { imageUpload } from "../media/media.controller";
+import { LocalUploadDto } from "../media/dto/local-upload.dto";
+import { ApiCookieAuth, ApiTags } from "@nestjs/swagger";
+import { PrismaService } from "../../prisma/prisma.service";
+import { AuthGuard } from "../auth/auth.guard";
+import type { AuthenticatedRequest } from "../auth/auth.types";
+import { TurnstileService } from "../auth/turnstile.service";
+import {
+  AttachMediaDto,
+  ReorderAdvertiserMediaDto,
+  CreateAdvertiserAdDto,
+  SubmitAdvertiserAdDto,
+  UpdateAdvertiserAdDto,
+} from "./dto/advertiser-ad.dto";
+
+const promotionPlans = {
+  PRIME: { amount: 450, priority: 100 },
+  VIP: { amount: 750, priority: 200 },
+  HIGHLIGHT: { amount: 1000, priority: 300 },
+} as const;
+
+@ApiTags("advertiser")
+@ApiCookieAuth("ourly_post_ad_access")
+@UseGuards(AuthGuard)
+@Controller("advertiser")
+export class AdvertiserController {
+  constructor(
+    private readonly prisma: PrismaService,
+    private readonly turnstile: TurnstileService,
+    private readonly images: MediaService,
+    private readonly config: ConfigService,
+  ) {}
+
+  @Get("dashboard")
+  async dashboard(@Req() request: AuthenticatedRequest) {
+    const [user, active, expired, unpublished] = await Promise.all([
+      this.prisma.user.findUniqueOrThrow({
+        where: { id: request.user.id },
+        select: {
+          id: true,
+          displayName: true,
+          email: true,
+          mobile: true,
+          emailVerifiedAt: true,
+          mobileVerifiedAt: true,
+          credits: true,
+          createdAt: true,
+        },
+      }),
+      this.prisma.profile.count({
+        where: { ownerId: request.user.id, status: "PUBLISHED", AND: [{ OR: [{ deletedAt: null }, { deletedAt: { isSet: false } }] }] },
+      }),
+      this.prisma.profile.count({
+        where: { ownerId: request.user.id, status: "ARCHIVED" },
+      }),
+      this.prisma.profile.count({
+        where: {
+          ownerId: request.user.id,
+          AND: [{ OR: [{ deletedAt: null }, { deletedAt: { isSet: false } }] }],
+          status: { in: ["DRAFT", "SCHEDULED"] },
+        },
+      }),
+    ]);
+    return { user, counts: { active, expired, unpublished } };
+  }
+
+  @Get("ads")
+  async ads(@Req() request: AuthenticatedRequest) {
+    const ads = await this.prisma.profile.findMany({
+      where: { ownerId: request.user.id, AND: [{ OR: [{ deletedAt: null }, { deletedAt: { isSet: false } }] }] },
+      orderBy: { updatedAt: "desc" },
+      include: {
+        categories: { include: { category: true } },
+        locations: { include: { city: { include: { state: { include: { country: true } } } } } },
+        services: { include: { service: true } },
+        media: { orderBy: { sortOrder: "asc" }, include: { media: true } },
+      },
+    });
+    const secret = this.config.getOrThrow<string>("POST_AD_JWT_SECRET");
+    const localFrontend = this.config.get<string>("NODE_ENV") === "development"
+      ? this.config.get<string>("FRONTEND_URL")?.replace(/\/$/, "") : undefined;
+    return ads.map((ad) => ({ ...ad, media: ad.media.map((item) => ({
+      ...item, media: { ...item.media, secureUrl: signedPreviewUrl(
+        localFrontend ? `${localFrontend}/api/ad-media/${item.media.id}` : item.media.secureUrl,
+        item.media.id, request.user.id, secret,
+      ) },
+    })) }));
+  }
+
+  @Post("ads")
+  async create(@Body() dto: CreateAdvertiserAdDto, @Req() request: AuthenticatedRequest) {
+    const { cityId, areaId, categoryId, serviceIds, ...data } = dto;
+    const slug = await this.uniqueSlug(data.displayName);
+    return this.prisma.profile.create({
+      data: {
+        ...data,
+        slug,
+        ownerId: request.user.id,
+        status: "DRAFT",
+        moderationStatus: "DRAFT",
+        locations: { create: { cityId, areaId, isPrimary: true } },
+        categories: { create: { categoryId } },
+        ...(serviceIds?.length
+          ? { services: { create: [...new Set(serviceIds)].map((serviceId) => ({ serviceId })) } }
+          : {}),
+      },
+    });
+  }
+
+  @Patch("ads/:id")
+  async update(
+    @Param("id") id: string,
+    @Body() dto: UpdateAdvertiserAdDto,
+    @Req() request: AuthenticatedRequest,
+  ) {
+    const existing = await this.owned(id, request.user.id);
+    if (existing.status === "PUBLISHED")
+      throw new BadRequestException("Published ads must be sent for admin review before editing");
+    const { cityId, areaId, categoryId, serviceIds, ...data } = dto;
+    return this.prisma.$transaction(async (tx) => {
+      const profile = await tx.profile.update({
+        where: { id },
+        data: { ...data, moderationStatus: "DRAFT", moderationMessage: null },
+      });
+      if (cityId) {
+        await tx.profileLocation.deleteMany({ where: { profileId: id } });
+        await tx.profileLocation.create({
+          data: { profileId: id, cityId, areaId, isPrimary: true },
+        });
+      }
+      if (categoryId) {
+        await tx.profileCategory.deleteMany({ where: { profileId: id } });
+        await tx.profileCategory.create({ data: { profileId: id, categoryId } });
+      }
+      if (serviceIds) {
+        await tx.profileService.deleteMany({ where: { profileId: id } });
+        if (serviceIds.length) {
+          await tx.profileService.createMany({
+            data: [...new Set(serviceIds)].map((serviceId) => ({ profileId: id, serviceId })),
+          });
+        }
+      }
+      return profile;
+    });
+  }
+
+  @Post("ads/:id/media/upload")
+  @UseInterceptors(FileInterceptor("file", imageUpload))
+  async uploadImage(@Param("id") id: string, @UploadedFile() file: UploadedImage | undefined,
+    @Body() dto: LocalUploadDto, @Req() request: AuthenticatedRequest) {
+    if (!file) throw new BadRequestException("Select an image to upload");
+    const profile = await this.owned(id, request.user.id);
+    if (profile.status === "PUBLISHED") throw new BadRequestException("Published ads cannot be edited");
+    const payment = dto.kind === "payment";
+    const folder = payment ? `payments/${request.user.id}/${id}` : advertiserMediaFolder(profile.displayName, profile.adTitle, request.user.id, id);
+    return this.images.upload(file, dto.altText, request.user.id, folder, payment ? "payment-proof" : "advertisement");
+  }
+
+  @Post("ads/:id/video/upload")
+  @UseInterceptors(FileInterceptor("file", { limits: { fileSize: 50 * 1024 * 1024, files: 1 } }))
+  async uploadVideo(@Param("id") id: string, @UploadedFile() file: UploadedImage | undefined,
+    @Req() request: AuthenticatedRequest) {
+    if (!file) throw new BadRequestException("Select a video to upload");
+    const profile = await this.owned(id, request.user.id);
+    if (profile.status === "PUBLISHED") throw new BadRequestException("Published ads cannot be edited");
+    const existing = await this.prisma.profileMedia.count({ where: { profileId: id, role: "VIDEO" } });
+    if (existing) throw new BadRequestException("Only one video is allowed");
+    const media = await this.images.uploadVideo(file, request.user.id, advertiserMediaFolder(profile.displayName, profile.adTitle, request.user.id, id));
+    await this.prisma.profileMedia.create({ data: { profileId: id, mediaId: media.id, role: "VIDEO", sortOrder: 10000 } });
+    return media;
+  }
+
+  @Post("ads/:id/media")
+  async attachMedia(
+    @Param("id") id: string,
+    @Body() dto: AttachMediaDto,
+    @Req() request: AuthenticatedRequest,
+  ) {
+    const profile = await this.owned(id, request.user.id);
+    if (profile.status === "PUBLISHED") throw new BadRequestException("Published ads cannot be edited");
+    const media = await this.prisma.mediaAsset.findFirst({
+      where: { id: dto.mediaId, createdById: request.user.id, AND: [{ OR: [{ deletedAt: null }, { deletedAt: { isSet: false } }] }] },
+    });
+    if (!media || media.resourceType !== "IMAGE" || media.tags.includes("payment-proof") ||
+      (media.tags.includes("advertisement") && !belongsToAdvertiserAd(media.folder, request.user.id, id)))
+      throw new BadRequestException("Uploaded image was not found");
+    const count = await this.prisma.profileMedia.count({ where: { profileId: id, role: { not: "VIDEO" } } });
+    const limit = this.config.getOrThrow<number>("MAX_IMAGES_PER_AD");
+    if (count >= limit) throw new BadRequestException(`A maximum of ${limit} images is allowed`);
+    return this.prisma.profileMedia.upsert({
+      where: { profileId_mediaId: { profileId: id, mediaId: dto.mediaId } },
+      update: {},
+      create: {
+        profileId: id,
+        mediaId: dto.mediaId,
+        role: count === 0 ? "PRIMARY" : "GALLERY",
+        sortOrder: count,
+      },
+    });
+  }
+
+  @Patch("ads/:id/media/order")
+  async reorderMedia(@Param("id") id: string, @Body() dto: ReorderAdvertiserMediaDto,
+    @Req() request: AuthenticatedRequest) {
+    const profile = await this.owned(id, request.user.id);
+    if (profile.status === "PUBLISHED") throw new BadRequestException("Published ads cannot be edited");
+    const media = await this.prisma.profileMedia.findMany({
+      where: { profileId: id, role: { not: "VIDEO" } }, select: { mediaId: true },
+    });
+    const ids = media.map((item) => item.mediaId);
+    if (!dto.mediaIds.length || new Set(dto.mediaIds).size !== dto.mediaIds.length ||
+      dto.mediaIds.some((mediaId) => !ids.includes(mediaId)) || !dto.mediaIds.includes(dto.coverMediaId))
+      throw new BadRequestException("Choose a valid photo order and cover");
+    const omittedIds = ids.filter((mediaId) => !dto.mediaIds.includes(mediaId));
+    await this.prisma.$transaction([
+      ...omittedIds.map((mediaId) => this.prisma.profileMedia.delete({ where: { profileId_mediaId: { profileId: id, mediaId } } })),
+      ...dto.mediaIds.map((mediaId, sortOrder) =>
+      this.prisma.profileMedia.update({ where: { profileId_mediaId: { profileId: id, mediaId } },
+        data: { sortOrder, role: mediaId === dto.coverMediaId ? "PRIMARY" : "GALLERY" } }),
+      ),
+    ]);
+    for (const mediaId of omittedIds) {
+      const asset = await this.prisma.mediaAsset.findUnique({ where: { id: mediaId } });
+      if (asset?.createdById === request.user.id && belongsToAdvertiserAd(asset.folder, request.user.id, id))
+        await this.images.remove(mediaId);
+    }
+    return { ordered: true };
+  }
+
+  @Delete("ads/:id/media/:mediaId")
+  async removeMedia(
+    @Param("id") id: string,
+    @Param("mediaId") mediaId: string,
+    @Req() request: AuthenticatedRequest,
+  ) {
+    const profile = await this.owned(id, request.user.id);
+    if (profile.status === "PUBLISHED") throw new BadRequestException("Published ads cannot be edited");
+    await this.prisma.profileMedia.delete({
+      where: { profileId_mediaId: { profileId: id, mediaId } },
+    });
+    const asset = await this.prisma.mediaAsset.findUnique({ where: { id: mediaId } });
+    if (asset?.createdById === request.user.id && belongsToAdvertiserAd(asset.folder, request.user.id, id)) {
+      await this.images.remove(mediaId);
+    }
+    return { deleted: true };
+  }
+
+  @Post("ads/:id/submit")
+  async submit(
+    @Param("id") id: string,
+    @Body() dto: SubmitAdvertiserAdDto,
+    @Req() request: AuthenticatedRequest,
+  ) {
+    if (!dto.mediaConsentConfirmed) throw new BadRequestException("Media ownership and consent confirmation is required");
+    await this.turnstile.verify(dto.turnstileToken, request.ip);
+    const profile = await this.prisma.profile.findFirst({
+      where: { id, ownerId: request.user.id, AND: [{ OR: [{ deletedAt: null }, { deletedAt: { isSet: false } }] }] },
+      include: { media: true, locations: true, categories: true },
+    });
+    if (!profile) throw new BadRequestException("Advertisement was not found");
+    if (!profile.media.some((item) => item.role !== "VIDEO"))
+      throw new BadRequestException("Upload at least one image before submitting");
+    if (!profile.locations.length || !profile.categories.length)
+      throw new BadRequestException("Category and city are required");
+    const paymentProof = await this.prisma.mediaAsset.findFirst({
+      where: {
+        id: dto.paymentProofMediaId,
+        createdById: request.user.id,
+        resourceType: "IMAGE",
+        OR: [{ folder: `payments/${request.user.id}/${id}` }, { cloudinaryPublicId: { not: { startsWith: "r2/" } } }],
+        AND: [{ OR: [{ deletedAt: null }, { deletedAt: { isSet: false } }] }],
+      },
+      select: { id: true, secureUrl: true },
+    });
+    if (!paymentProof) throw new BadRequestException("Upload a valid payment screenshot");
+    const plan = promotionPlans[dto.promotionPlan];
+    return this.prisma.$transaction(async (tx) => {
+      const updated = await tx.profile.update({
+      where: { id },
+      data: {
+        moderationStatus: "PENDING",
+        paymentStatus: "PENDING",
+        promotionPlan: dto.promotionPlan,
+        promotionAmount: plan.amount,
+        promotionDurationDays: 3,
+        promotionWindow: "Daily 6 PM–3 PM",
+        paymentProofMediaId: paymentProof.id,
+        paymentProofUrl: paymentProof.secureUrl,
+        paymentReference: dto.paymentReference,
+        paymentSubmittedAt: new Date(),
+        paymentVerifiedAt: null,
+        paymentVerifiedById: null,
+        adminPriority: plan.priority,
+        moderationMessage: "Payment proof submitted. Waiting for admin verification.",
+        submittedAt: new Date(),
+      },
+      });
+      await tx.consentRecord.create({
+        data: { profileId: id, consentType: "MEDIA_OWNERSHIP", evidenceRef: `advertiser:${request.user.id}:submission`, grantedAt: new Date() },
+      });
+      return updated;
+    });
+  }
+
+  @Delete("ads/:id")
+  async remove(@Param("id") id: string, @Req() request: AuthenticatedRequest) {
+    await this.owned(id, request.user.id);
+    await this.prisma.profile.update({
+      where: { id },
+      data: { deletedAt: new Date(), status: "ARCHIVED" },
+    });
+    return { deleted: true };
+  }
+
+  private async owned(id: string, ownerId: string) {
+    const profile = await this.prisma.profile.findFirst({
+      where: { id, ownerId, AND: [{ OR: [{ deletedAt: null }, { deletedAt: { isSet: false } }] }] },
+    });
+    if (!profile) throw new BadRequestException("Advertisement was not found");
+    return profile;
+  }
+
+  private async uniqueSlug(name: string) {
+    const base =
+      name
+        .toLowerCase()
+        .trim()
+        .replace(/[^a-z0-9]+/g, "-")
+        .replace(/(^-|-$)/g, "") || "listing";
+    for (let suffix = 0; suffix < 100; suffix += 1) {
+      const slug = suffix ? `${base}-${suffix + 1}` : base;
+      if (!(await this.prisma.profile.findUnique({ where: { slug } }))) return slug;
+    }
+    return `${base}-${Date.now()}`;
+  }
+}

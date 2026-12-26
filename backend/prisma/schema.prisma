@@ -1,0 +1,692 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "mongodb"
+  url = env("DATABASE_URL")
+}
+
+enum PublishStatus {
+  DRAFT
+  SCHEDULED
+  PUBLISHED
+  ARCHIVED
+}
+
+enum VerificationStatus {
+  PENDING
+  VERIFIED
+  REJECTED
+  EXPIRED
+}
+
+enum ModerationStatus {
+  DRAFT
+  PENDING
+  APPROVED
+  REJECTED
+  CHANGES_REQUESTED
+}
+
+enum PaymentStatus {
+  NOT_REQUIRED
+  PENDING
+  PAID
+  FAILED
+}
+
+enum PromotionPlan {
+  PRIME
+  VIP
+  HIGHLIGHT
+}
+
+enum AccountStatus {
+  UNVERIFIED
+  ACTIVE
+  BLOCKED
+}
+
+enum VerificationPurpose {
+  LOGIN
+  REGISTRATION
+  PASSWORD_RESET
+}
+
+enum MediaResourceType {
+  IMAGE
+  VIDEO
+  RAW
+}
+
+enum EntityType {
+  PROFILE
+  CATEGORY
+  SERVICE
+  STATE
+  CITY
+  AREA
+  PAGE
+  BLOG_POST
+}
+
+enum LeadType {
+  ENQUIRY
+  AD_SUBMISSION
+}
+
+enum LeadStatus {
+  NEW
+  CONTACTED
+  QUALIFIED
+  CLOSED
+  SPAM
+}
+
+enum ReportStatus {
+  OPEN
+  TRIAGED
+  ACTIONED
+  DISMISSED
+}
+
+enum AnalyticsEventType {
+  PAGE_VIEW
+  PROFILE_VIEW
+  CALL_CLICK
+  WHATSAPP_CLICK
+  FORM_SUBMIT
+  GALLERY_OPEN
+  VIDEO_PLAY
+  SEARCH
+  FILTER
+}
+
+model User {
+  id                String               @id @default(cuid()) @map("_id")
+  email             String               @unique
+  username          String?
+  googleSubject     String?
+  passwordHash      String
+  displayName       String
+  mobile            String?
+  emailVerifiedAt   DateTime?
+  mobileVerifiedAt  DateTime?
+  credits           Int                  @default(0)
+  termsAcceptedAt   DateTime?
+  accountStatus     AccountStatus        @default(ACTIVE)
+  isActive          Boolean              @default(true)
+  totpEnabled       Boolean              @default(false)
+  totpSecretCipher  String?
+  lastLoginAt       DateTime?
+  createdAt         DateTime             @default(now())
+  updatedAt         DateTime             @updatedAt
+  deletedAt         DateTime?
+  roles             UserRole[]
+  refreshTokens     RefreshToken[]
+  auditLogs         AuditLog[]           @relation("AuditActor")
+  createdMedia      MediaAsset[]         @relation("MediaCreator")
+  verificationWork  VerificationRecord[] @relation("VerificationReviewer")
+  consentWork       ConsentRecord[]      @relation("ConsentReviewer")
+  profiles          Profile[]            @relation("ProfileOwner")
+  verificationCodes VerificationCode[]
+}
+
+model VerificationCode {
+  id         String              @id @default(cuid()) @map("_id")
+  userId     String
+  purpose    VerificationPurpose
+  codeHash   String
+  expiresAt  DateTime
+  attempts   Int                 @default(0)
+  consumedAt DateTime?
+  createdAt  DateTime            @default(now())
+  user       User                @relation(fields: [userId], references: [id], onDelete: NoAction, onUpdate: NoAction)
+
+  @@index([userId, purpose, createdAt])
+  @@index([expiresAt])
+}
+
+model Role {
+  id          String           @id @default(cuid()) @map("_id")
+  name        String           @unique
+  description String?
+  users       UserRole[]
+  permissions RolePermission[]
+  createdAt   DateTime         @default(now())
+  updatedAt   DateTime         @updatedAt
+}
+
+model Permission {
+  id          String           @id @default(cuid()) @map("_id")
+  key         String           @unique
+  description String?
+  roles       RolePermission[]
+  createdAt   DateTime         @default(now())
+}
+
+model UserRole {
+  userId String
+  roleId String
+  user   User   @relation(fields: [userId], references: [id], onDelete: NoAction, onUpdate: NoAction)
+  role   Role   @relation(fields: [roleId], references: [id], onDelete: NoAction, onUpdate: NoAction)
+
+  id String @id @default(cuid()) @map("_id")
+
+  @@unique([userId, roleId])
+  @@index([roleId])
+}
+
+model RolePermission {
+  roleId       String
+  permissionId String
+  role         Role       @relation(fields: [roleId], references: [id], onDelete: NoAction, onUpdate: NoAction)
+  permission   Permission @relation(fields: [permissionId], references: [id], onDelete: NoAction, onUpdate: NoAction)
+
+  id String @id @default(cuid()) @map("_id")
+
+  @@unique([roleId, permissionId])
+  @@index([permissionId])
+}
+
+model RefreshToken {
+  id         String    @id @default(cuid()) @map("_id")
+  userId     String
+  tokenHash  String
+  familyId   String
+  expiresAt  DateTime
+  revokedAt  DateTime?
+  replacedBy String?
+  userAgent  String?
+  ipHash     String?
+  createdAt  DateTime  @default(now())
+  user       User      @relation(fields: [userId], references: [id], onDelete: NoAction, onUpdate: NoAction)
+
+  @@index([userId, familyId])
+  @@index([expiresAt])
+}
+
+model AuditLog {
+  id         String   @id @default(cuid()) @map("_id")
+  actorId    String?
+  action     String
+  entityType String
+  entityId   String?
+  before     Json?
+  after      Json?
+  ipHash     String?
+  userAgent  String?
+  createdAt  DateTime @default(now())
+  actor      User?    @relation("AuditActor", fields: [actorId], references: [id], onDelete: NoAction, onUpdate: NoAction)
+
+  @@index([actorId, createdAt])
+  @@index([entityType, entityId])
+}
+
+model SiteSetting {
+  id        String   @id @default(cuid()) @map("_id")
+  key       String   @unique
+  value     Json
+  isPublic  Boolean  @default(false)
+  updatedAt DateTime @updatedAt
+  createdAt DateTime @default(now())
+}
+
+model Page {
+  id          String        @id @default(cuid()) @map("_id")
+  slug        String        @unique
+  title       String
+  status      PublishStatus @default(DRAFT)
+  sections    Json
+  publishedAt DateTime?
+  deletedAt   DateTime?
+  createdAt   DateTime      @default(now())
+  updatedAt   DateTime      @updatedAt
+
+  @@index([status, publishedAt])
+}
+
+model Profile {
+  id                    String              @id @default(cuid()) @map("_id")
+  displayName           String
+  slug                  String              @unique
+  status                PublishStatus       @default(DRAFT)
+  verificationStatus    VerificationStatus  @default(PENDING)
+  moderationStatus      ModerationStatus    @default(DRAFT)
+  paymentStatus         PaymentStatus       @default(NOT_REQUIRED)
+  ownerId               String?
+  age                   Int
+  adTitle               String?
+  subcategory            String?
+  profileType            String?             @default("INDIVIDUAL")
+  contactVisibility      String?             @default("PUBLIC")
+  gender                String?
+  ethnicity             String?
+  nationality           String?
+  eyeColor              String?
+  hairColor             String?
+  weightKg              Int?
+  heightCm              Int?
+  bodyType              String?
+  bust                  String?
+  attentionTo           String?
+  placeOfService        String?
+  availabilitySlots     String[]            @default([])
+  languages             String[]
+  shortIntro            String
+  fullBio               String
+  availability          String?
+  pricingNotes          String?
+  contactPhone          String?
+  contactWhatsapp       String?
+  contactTelegram       String?
+  contactEmail          String?
+  promotionPlan         PromotionPlan?
+  promotionAmount       Int                 @default(0)
+  promotionDurationDays Int                 @default(3)
+  promotionWindow       String?
+  promotionStartsAt     DateTime?
+  promotionEndsAt       DateTime?
+  paymentProofMediaId   String?
+  paymentProofUrl       String?
+  paymentReference      String?
+  paymentSubmittedAt    DateTime?
+  paymentVerifiedAt     DateTime?
+  paymentVerifiedById   String?
+  adminPriority         Int                 @default(0)
+  moderationMessage     String?
+  submittedAt           DateTime?
+  featuredOrder         Int?
+  publishedAt           DateTime?
+  scheduledAt           DateTime?
+  deletedAt             DateTime?
+  createdAt             DateTime            @default(now())
+  updatedAt             DateTime            @updatedAt
+  categories            ProfileCategory[]
+  services              ProfileService[]
+  locations             ProfileLocation[]
+  media                 ProfileMedia[]
+  verification          VerificationRecord?
+  consents              ConsentRecord[]
+  leads                 Lead[]
+  analyticsEvents       AnalyticsEvent[]
+  owner                 User?               @relation("ProfileOwner", fields: [ownerId], references: [id], onDelete: NoAction, onUpdate: NoAction)
+
+  @@index([status, publishedAt])
+  @@index([featuredOrder])
+  @@index([moderationStatus, submittedAt])
+  @@index([adminPriority, promotionAmount])
+  @@index([paymentStatus, paymentSubmittedAt])
+  @@index([ownerId, updatedAt])
+  @@index([deletedAt])
+  @@index([gender])
+  @@index([ethnicity])
+  @@index([bodyType])
+}
+
+model Category {
+  id            String            @id @default(cuid()) @map("_id")
+  name          String
+  slug          String            @unique
+  description   String
+  icon          String?
+  imageUrl      String?
+  imageData     Bytes?
+  imageMimeType String?
+  sortOrder     Int               @default(0)
+  isPublished   Boolean           @default(false)
+  createdAt     DateTime          @default(now())
+  updatedAt     DateTime          @updatedAt
+  profiles      ProfileCategory[]
+
+  @@index([isPublished, sortOrder])
+}
+
+model ProfileCategory {
+  profileId  String
+  categoryId String
+  profile    Profile  @relation(fields: [profileId], references: [id], onDelete: NoAction, onUpdate: NoAction)
+  category   Category @relation(fields: [categoryId], references: [id], onDelete: NoAction, onUpdate: NoAction)
+
+  id String @id @default(cuid()) @map("_id")
+
+  @@unique([profileId, categoryId])
+  @@index([categoryId])
+}
+
+model Service {
+  id          String           @id @default(cuid()) @map("_id")
+  name        String
+  slug        String           @unique
+  description String
+  icon        String?
+  sortOrder   Int              @default(0)
+  isPublished Boolean          @default(false)
+  createdAt   DateTime         @default(now())
+  updatedAt   DateTime         @updatedAt
+  profiles    ProfileService[]
+}
+
+model ProfileService {
+  profileId String
+  serviceId String
+  profile   Profile @relation(fields: [profileId], references: [id], onDelete: NoAction, onUpdate: NoAction)
+  service   Service @relation(fields: [serviceId], references: [id], onDelete: NoAction, onUpdate: NoAction)
+
+  id String @id @default(cuid()) @map("_id")
+
+  @@unique([profileId, serviceId])
+  @@index([serviceId])
+}
+
+model Country {
+  id        String   @id @default(cuid()) @map("_id")
+  name      String
+  code      String   @unique
+  slug      String   @unique
+  states    State[]
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+}
+
+model State {
+  id          String   @id @default(cuid()) @map("_id")
+  countryId   String
+  name        String
+  slug        String
+  type        String
+  description String?
+  isPublished Boolean  @default(false)
+  country     Country  @relation(fields: [countryId], references: [id], onDelete: NoAction, onUpdate: NoAction)
+  cities      City[]
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  @@unique([countryId, slug])
+  @@index([isPublished, name])
+}
+
+model City {
+  id          String            @id @default(cuid()) @map("_id")
+  stateId     String
+  name        String
+  slug        String
+  description String?
+  latitude    Float?
+  longitude   Float?
+  isPublished Boolean           @default(false)
+  state       State             @relation(fields: [stateId], references: [id], onDelete: NoAction, onUpdate: NoAction)
+  areas       Area[]
+  profiles    ProfileLocation[]
+  leads       Lead[]
+  createdAt   DateTime          @default(now())
+  updatedAt   DateTime          @updatedAt
+
+  @@unique([stateId, slug])
+  @@index([isPublished, name])
+}
+
+model Area {
+  id          String            @id @default(cuid()) @map("_id")
+  cityId      String
+  name        String
+  slug        String
+  description String?
+  isPublished Boolean           @default(false)
+  city        City              @relation(fields: [cityId], references: [id], onDelete: NoAction, onUpdate: NoAction)
+  profiles    ProfileLocation[]
+  createdAt   DateTime          @default(now())
+  updatedAt   DateTime          @updatedAt
+
+  @@unique([cityId, slug])
+}
+
+model ProfileLocation {
+  profileId String
+  cityId    String
+  areaId    String?
+  isPrimary Boolean @default(false)
+  profile   Profile @relation(fields: [profileId], references: [id], onDelete: NoAction, onUpdate: NoAction)
+  city      City    @relation(fields: [cityId], references: [id], onDelete: NoAction, onUpdate: NoAction)
+  area      Area?   @relation(fields: [areaId], references: [id], onDelete: NoAction, onUpdate: NoAction)
+
+  id String @id @default(cuid()) @map("_id")
+
+  @@unique([profileId, cityId])
+  @@index([cityId, isPrimary])
+  @@index([areaId])
+}
+
+model MediaAsset {
+  id                 String            @id @default(cuid()) @map("_id")
+  cloudinaryPublicId String            @unique
+  assetId            String           @unique
+  secureUrl          String
+  resourceType       MediaResourceType
+  format             String
+  width              Int?
+  height             Int?
+  duration           Float?
+  bytes              Int
+  imageData          Bytes?
+  imageMimeType      String?
+  folder             String
+  version            String?
+  altText            String
+  title              String?
+  caption            String?
+  description        String?
+  tags               String[]
+  focalX             Float             @default(0.5)
+  focalY             Float             @default(0.5)
+  createdById        String?
+  usageStatus        String            @default("ACTIVE")
+  deletedAt          DateTime?
+  createdAt          DateTime          @default(now())
+  updatedAt          DateTime          @updatedAt
+  createdBy          User?             @relation("MediaCreator", fields: [createdById], references: [id], onDelete: NoAction, onUpdate: NoAction)
+  profiles           ProfileMedia[]
+
+  @@index([folder, resourceType])
+  @@index([usageStatus, deletedAt])
+}
+
+model ProfileMedia {
+  profileId String
+  mediaId   String
+  role      String     @default("GALLERY")
+  sortOrder Int        @default(0)
+  profile   Profile    @relation(fields: [profileId], references: [id], onDelete: NoAction, onUpdate: NoAction)
+  media     MediaAsset @relation(fields: [mediaId], references: [id], onDelete: NoAction, onUpdate: NoAction)
+
+  id String @id @default(cuid()) @map("_id")
+
+  @@unique([profileId, mediaId])
+  @@index([profileId, role, sortOrder])
+  @@index([mediaId])
+}
+
+model SeoMeta {
+  id                 String     @id @default(cuid()) @map("_id")
+  entityType         EntityType
+  entityId           String
+  seoTitle           String
+  metaDescription    String
+  canonicalUrl       String?
+  robotsIndex        Boolean    @default(true)
+  robotsFollow       Boolean    @default(true)
+  ogTitle            String?
+  ogDescription      String?
+  ogImageId          String?
+  twitterTitle       String?
+  twitterDescription String?
+  schemaType         String?
+  customJsonLd       Json?
+  focusKeyword       String?
+  createdAt          DateTime   @default(now())
+  updatedAt          DateTime   @updatedAt
+
+  @@unique([entityType, entityId])
+  @@index([robotsIndex, entityType])
+}
+
+model Redirect {
+  id         String   @id @default(cuid()) @map("_id")
+  sourcePath String   @unique
+  targetPath String
+  statusCode Int      @default(308)
+  isActive   Boolean  @default(true)
+  createdAt  DateTime @default(now())
+  updatedAt  DateTime @updatedAt
+}
+
+model BlogPost {
+  id          String        @id @default(cuid()) @map("_id")
+  slug        String        @unique
+  title       String
+  excerpt     String
+  content     Json
+  featuredImageUrl String?
+  status      PublishStatus @default(DRAFT)
+  authorName  String
+  publishedAt DateTime?
+  scheduledAt DateTime?
+  deletedAt   DateTime?
+  createdAt   DateTime      @default(now())
+  updatedAt   DateTime      @updatedAt
+
+  @@index([status, publishedAt])
+}
+
+model Faq {
+  id         String     @id @default(cuid()) @map("_id")
+  entityType EntityType
+  entityId   String
+  question   String
+  answer     String
+  sortOrder  Int        @default(0)
+  isVisible  Boolean    @default(true)
+  createdAt  DateTime   @default(now())
+  updatedAt  DateTime   @updatedAt
+
+  @@index([entityType, entityId, isVisible, sortOrder])
+}
+
+model Lead {
+  id             String     @id @default(cuid()) @map("_id")
+  type           LeadType   @default(ENQUIRY)
+  status         LeadStatus @default(NEW)
+  profileId      String?
+  cityId         String?
+  name           String
+  contactMethod  String?
+  phone          String?
+  whatsapp       String?
+  email          String?
+  preferredAt    DateTime?
+  message        String
+  sourcePage     String
+  referrer       String?
+  utmSource      String?
+  utmMedium      String?
+  utmCampaign    String?
+  consentAt      DateTime
+  spamScore      Float      @default(0)
+  retentionUntil DateTime?
+  deletedAt      DateTime?
+  createdAt      DateTime   @default(now())
+  updatedAt      DateTime   @updatedAt
+  profile        Profile?   @relation(fields: [profileId], references: [id], onDelete: NoAction, onUpdate: NoAction)
+  city           City?      @relation(fields: [cityId], references: [id], onDelete: NoAction, onUpdate: NoAction)
+
+  @@index([status, createdAt])
+  @@index([profileId, createdAt])
+}
+
+model VisitorSession {
+  id              String           @id @map("_id")
+  firstSeenAt     DateTime         @default(now())
+  lastSeenAt      DateTime         @default(now())
+  deviceClass     String?
+  browserFamily   String?
+  countryCode     String?
+  cityCoarse      String?
+  consentState    String?
+  expiresAt       DateTime
+  analyticsEvents AnalyticsEvent[]
+
+  @@index([expiresAt])
+}
+
+model AnalyticsEvent {
+  id          String             @id @default(cuid()) @map("_id")
+  sessionId   String
+  type        AnalyticsEventType
+  page        String
+  profileId   String?
+  referrer    String?
+  utmSource   String?
+  utmMedium   String?
+  utmCampaign String?
+  metadata    Json?
+  createdAt   DateTime           @default(now())
+  session     VisitorSession     @relation(fields: [sessionId], references: [id], onDelete: NoAction, onUpdate: NoAction)
+  profile     Profile?           @relation(fields: [profileId], references: [id], onDelete: NoAction, onUpdate: NoAction)
+
+  @@index([type, createdAt])
+  @@index([profileId, createdAt])
+  @@index([sessionId, createdAt])
+}
+
+model ContentReport {
+  id            String       @id @default(cuid()) @map("_id")
+  status        ReportStatus @default(OPEN)
+  reportedUrl   String
+  reason        String
+  details       String
+  reporterEmail String?
+  priority      Int          @default(0)
+  actionTaken   String?
+  closedAt      DateTime?
+  createdAt     DateTime     @default(now())
+  updatedAt     DateTime     @updatedAt
+
+  @@index([status, priority, createdAt])
+}
+
+model VerificationRecord {
+  id             String             @id @default(cuid()) @map("_id")
+  profileId      String             @unique
+  status         VerificationStatus @default(PENDING)
+  adultConfirmed Boolean            @default(false)
+  documentType   String?
+  documentRef    String?
+  verifiedAt     DateTime?
+  expiresAt      DateTime?
+  reviewedById   String?
+  privateNotes   String?
+  createdAt      DateTime           @default(now())
+  updatedAt      DateTime           @updatedAt
+  profile        Profile            @relation(fields: [profileId], references: [id], onDelete: NoAction, onUpdate: NoAction)
+  reviewedBy     User?              @relation("VerificationReviewer", fields: [reviewedById], references: [id], onDelete: NoAction, onUpdate: NoAction)
+
+  @@index([status, expiresAt])
+}
+
+model ConsentRecord {
+  id           String    @id @default(cuid()) @map("_id")
+  profileId    String
+  consentType  String
+  evidenceRef  String
+  grantedAt    DateTime
+  revokedAt    DateTime?
+  reviewedById String?
+  privateNotes String?
+  createdAt    DateTime  @default(now())
+  updatedAt    DateTime  @updatedAt
+  profile      Profile   @relation(fields: [profileId], references: [id], onDelete: NoAction, onUpdate: NoAction)
+  reviewedBy   User?     @relation("ConsentReviewer", fields: [reviewedById], references: [id], onDelete: NoAction, onUpdate: NoAction)
+
+  @@index([profileId, consentType, revokedAt])
+}

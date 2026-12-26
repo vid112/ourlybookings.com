@@ -5,27 +5,10 @@ import { notFound } from "next/navigation";
 import { Phone, MessageCircle, MapPin, ShieldCheck } from "lucide-react";
 import { Breadcrumbs } from "@/components/breadcrumbs";
 import { getCity, getState, indiaStates } from "@/data/india";
-import { getDirectoryProfiles } from "@/lib/directory";
+import { getDirectoryLocation, getDirectoryProfiles } from "@/lib/directory";
 
 type CityPageProps = {
   params: Promise<{ stateSlug: string; citySlug: string }>;
-};
-
-type DirectoryProfileItem = {
-  id: string | number;
-  slug?: string;
-  name?: string;
-  title?: string;
-  about?: string;
-  description?: string;
-  age?: number | string;
-  locality?: string;
-  phone?: string;
-  contactNumber?: string;
-  whatsappNumber?: string;
-  avatarUrl?: string;
-  heroImageUrl?: string;
-  images?: Array<{ url: string }>;
 };
 
 export function generateStaticParams() {
@@ -39,8 +22,10 @@ export function generateStaticParams() {
 
 export async function generateMetadata({ params }: CityPageProps): Promise<Metadata> {
   const { stateSlug, citySlug } = await params;
-  const city = getCity(stateSlug, citySlug);
-  const state = getState(stateSlug);
+  const apiLocation = await getDirectoryLocation(stateSlug, citySlug);
+  const fallbackCity = getCity(stateSlug, citySlug);
+  const city = apiLocation?.cities.find((item) => item.slug === citySlug) ?? fallbackCity;
+  const state = apiLocation ?? getState(stateSlug);
 
   if (!city || !state) return {};
 
@@ -65,13 +50,18 @@ export async function generateMetadata({ params }: CityPageProps): Promise<Metad
 
 export default async function CityPage({ params }: CityPageProps) {
   const { stateSlug, citySlug } = await params;
-  const city = getCity(stateSlug, citySlug);
-  const state = getState(stateSlug);
+  const [apiLocation, apiProfiles] = await Promise.all([
+    getDirectoryLocation(stateSlug, citySlug),
+    getDirectoryProfiles({ state: stateSlug, city: citySlug }),
+  ]);
+  const fallbackCity = getCity(stateSlug, citySlug);
+  const fallbackState = getState(stateSlug);
+  const city = apiLocation?.cities.find((item) => item.slug === citySlug) ?? fallbackCity;
+  const state = apiLocation ?? fallbackState;
 
   if (!city || !state) notFound();
 
-  const rawProfiles = await getDirectoryProfiles({ state: stateSlug, city: citySlug });
-  const apiProfiles = rawProfiles as unknown as DirectoryProfileItem[];
+  const profiles = apiProfiles;
 
   const jsonLd = {
     "@context": "https://schema.org",
@@ -99,13 +89,14 @@ export default async function CityPage({ params }: CityPageProps) {
   ];
 
   return (
-    <div className="min-h-screen bg-[#0d0f15] text-[#e0e0e0] pb-24">
+    <div className="min-h-screen bg-ink text-paper pb-24">
       <script
         type="application/ld+json"
         dangerouslySetInnerHTML={{ __html: JSON.stringify(jsonLd) }}
       />
 
       <div className="site-container pt-6">
+        {/* Breadcrumb Hierarchy (Oklute Style) */}
         <Breadcrumbs
           items={[
             { label: "India", href: "/india" },
@@ -114,6 +105,7 @@ export default async function CityPage({ params }: CityPageProps) {
           ]}
         />
 
+        {/* Main H1 Exact Match */}
         <div className="mt-4 border-b border-white/10 pb-4">
           <h1 className="font-display text-2xl font-bold text-white sm:text-3xl">
             {city.name} Call girls ({state.name})
@@ -123,6 +115,7 @@ export default async function CityPage({ params }: CityPageProps) {
           </p>
         </div>
 
+        {/* Search Bar / Quick Locality Indicator */}
         <div className="mt-4 flex items-center justify-between rounded-xl border border-white/10 bg-white/[0.03] p-3 text-xs sm:text-sm">
           <span className="flex items-center gap-2 text-white/90">
             <MapPin size={16} className="text-brand" />
@@ -136,93 +129,88 @@ export default async function CityPage({ params }: CityPageProps) {
           </Link>
         </div>
 
+        {/* Oklute-Style Dense Classified Listings List */}
         <div className="mt-6 space-y-4">
-          {apiProfiles.length > 0 ? (
-            apiProfiles.map((profile) => {
-              const displayImage =
-                profile.images?.[0]?.url ||
-                profile.avatarUrl ||
-                profile.heroImageUrl ||
-                "/images/hero-lounge.png";
-              const contactPhone = profile.phone || profile.contactNumber || "9999999999";
-              const contactWhatsApp = (profile.whatsappNumber || contactPhone).replace(/[^0-9]/g, "");
+          {profiles.length > 0 ? (
+            profiles.map((profile) => (
+              <div
+                key={profile.id}
+                className="group relative flex flex-col sm:flex-row overflow-hidden rounded-2xl border border-white/10 bg-white/[0.02] transition hover:border-brand/60 hover:bg-white/[0.04]"
+              >
+                {/* VIP / NEW Badge */}
+                <span className="absolute left-3 top-3 z-10 rounded-md bg-brand px-2 py-0.5 text-[10px] font-extrabold uppercase tracking-wider text-white">
+                  VIP Verified
+                </span>
 
-              return (
-                <div
-                  key={profile.id}
-                  className="group relative flex flex-col sm:flex-row overflow-hidden rounded-2xl border border-white/10 bg-white/[0.02] transition hover:border-brand/60 hover:bg-white/[0.04]"
-                >
-                  <span className="absolute left-3 top-3 z-10 rounded-md bg-brand px-2 py-0.5 text-[10px] font-extrabold uppercase tracking-wider text-white">
-                    VIP Verified
+                {/* Left: Compact Image Container */}
+                <div className="relative aspect-[4/3] w-full sm:w-64 sm:shrink-0 bg-black">
+                  <Image
+                    src={profile.images?.[0]?.url || "/images/hero-lounge.png"}
+                    alt={profile.adTitle || `${profile.name} - Call girl in ${city.name}`}
+                    fill
+                    sizes="(max-width: 640px) 100vw, 260px"
+                    className="object-cover"
+                  />
+                  <span className="absolute bottom-2 left-2 rounded bg-black/75 px-1.5 py-0.5 text-[10px] text-white">
+                    📷 {profile.images?.length || 1}
                   </span>
+                </div>
 
-                  <div className="relative aspect-[4/3] w-full sm:w-64 sm:shrink-0 bg-black">
-                    <Image
-                      src={displayImage}
-                      alt={profile.title || `${profile.name || "Companion"} - Call girl in ${city.name}`}
-                      fill
-                      sizes="(max-width: 640px) 100vw, 260px"
-                      className="object-cover"
-                    />
-                    <span className="absolute bottom-2 left-2 rounded bg-black/75 px-1.5 py-0.5 text-[10px] text-white">
-                      📷 {profile.images?.length || 1}
-                    </span>
+                {/* Right: Classified Content Details */}
+                <div className="flex flex-1 flex-col justify-between p-4 sm:p-5">
+                  <div>
+                    <Link
+                      href={`/profiles/${profile.slug || profile.id}`}
+                      className="font-display text-base font-bold uppercase tracking-tight text-brand transition group-hover:underline sm:text-lg"
+                    >
+                      {profile.adTitle || `FULL CASH PAYMENT NO ADVANCE CALL GIRL SERVICE ${city.name.toUpperCase()}`}
+                    </Link>
+
+                    <p className="mt-2 line-clamp-2 text-xs leading-relaxed text-muted">
+                      {profile.shortBio ||
+                        `VIP door-step outcall and incall service in ${city.name}. Genuine independent companion with no advance payment fraud. Available 24/7 across Civil Lines, Katra, and all nearby areas.`}
+                    </p>
+
+                    <div className="mt-3 flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-white/70">
+                      <span>👤 {profile.age} Years</span>
+                      <span>📍 {city.name}</span>
+                      <span>🇮🇳 Indian</span>
+                    </div>
                   </div>
 
-                  <div className="flex flex-1 flex-col justify-between p-4 sm:p-5">
-                    <div>
-                      <Link
-                        href={`/profiles/${profile.slug || profile.id}`}
-                        className="font-display text-base font-bold uppercase tracking-tight text-[#ff3366] transition group-hover:underline sm:text-lg"
+                  {/* Direct WhatsApp / Call Buttons */}
+                  <div className="mt-4 flex items-center justify-between border-t border-white/10 pt-3">
+                    <span className="text-[11px] text-emerald-400 font-semibold flex items-center gap-1">
+                      <ShieldCheck size={14} /> Zero Advance Payment
+                    </span>
+                    <div className="flex items-center gap-2">
+                      {(profile.contactWhatsapp || profile.contactPhone) ? <a
+                        href={`https://wa.me/${(profile.contactWhatsapp || profile.contactPhone || "").replace(/[^0-9]/g, "")}?text=Hi%20I%20saw%20your%20listing%20for%20${city.name}%20on%20OurlyBookings`}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="flex h-9 items-center gap-1.5 rounded-full bg-emerald-600 px-3.5 text-xs font-bold text-white transition hover:bg-emerald-500"
                       >
-                        {profile.title || `FULL CASH PAYMENT NO ADVANCE CALL GIRL SERVICE ${city.name.toUpperCase()}`}
-                      </Link>
-
-                      <p className="mt-2 line-clamp-2 text-xs leading-relaxed text-muted">
-                        {profile.about ||
-                          profile.description ||
-                          `VIP door-step outcall and incall service in ${city.name}. Genuine independent companion with no advance payment fraud.`}
-                      </p>
-
-                      <div className="mt-3 flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-white/70">
-                        <span>👤 {profile.age || 22} Years</span>
-                        <span>📍 {city.name} {profile.locality ? `/ ${profile.locality}` : ""}</span>
-                        <span>🇮🇳 Indian</span>
-                      </div>
-                    </div>
-
-                    <div className="mt-4 flex items-center justify-between border-t border-white/10 pt-3">
-                      <span className="text-[11px] text-emerald-400 font-semibold flex items-center gap-1">
-                        <ShieldCheck size={14} /> Zero Advance Payment
-                      </span>
-                      <div className="flex items-center gap-2">
-                        <a
-                          href={`https://wa.me/${contactWhatsApp}?text=Hi%20I%20saw%20your%20listing%20for%20${city.name}%20on%20OurlyBookings`}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          className="flex h-9 items-center gap-1.5 rounded-full bg-emerald-600 px-3.5 text-xs font-bold text-white transition hover:bg-emerald-500"
-                        >
-                          <MessageCircle size={15} /> WhatsApp
-                        </a>
-                        <a
-                          href={`tel:${contactPhone}`}
-                          className="flex h-9 items-center gap-1.5 rounded-full bg-brand px-3.5 text-xs font-bold text-white transition hover:brightness-110"
-                        >
-                          <Phone size={15} /> Call
-                        </a>
-                      </div>
+                        <MessageCircle size={15} /> WhatsApp
+                      </a> : null}
+                      {profile.contactPhone ? <a
+                        href={`tel:${profile.contactPhone}`}
+                        className="flex h-9 items-center gap-1.5 rounded-full bg-brand px-3.5 text-xs font-bold text-white transition hover:brightness-110"
+                      >
+                        <Phone size={15} /> Call
+                      </a> : null}
                     </div>
                   </div>
                 </div>
-              );
-            })
+              </div>
+            ))
           ) : (
             <div className="rounded-2xl border border-dashed border-white/15 p-10 text-center text-muted">
-              No approved ads in {city.name} right now. Click &quot;Post Your Ad&quot; to publish the first listing!
+              No approved ads in {city.name} right now. Click &ldquo;Post Your Ad&rdquo; to publish the first listing!
             </div>
           )}
         </div>
 
+        {/* Category Silos Matrix (Exact Oklute Replica) */}
         <section className="mt-14">
           <h2 className="font-display text-lg font-bold text-white">
             {city.name} Classifieds Categories
@@ -244,20 +232,19 @@ export default async function CityPage({ params }: CityPageProps) {
           </div>
         </section>
 
+        {/* Rich SEO Content (Footnote Narrative) */}
         <section className="mt-14 rounded-2xl border border-white/10 bg-white/[0.02] p-6 text-xs leading-relaxed text-muted sm:text-sm">
           <h2 className="font-display text-base font-bold text-white sm:text-lg">
             Find the Best Call Girls and Escorts in {city.name}
           </h2>
           <p className="mt-3">
-            Looking for independent call girls or verified escorts in {city.name}? Ourly Bookings connects you directly with genuine advertisers without agency intervention. Browse photos, verified contact phone numbers, and direct WhatsApp links.
+            Looking for independent call girls or verified escorts in {city.name}? Ourly Bookings connects you directly with genuine advertisers without agency intervention. Browse photos, verified contact phone numbers, and direct WhatsApp links across all major localities including Civil Lines, Katra, Naini, Jhunsi, and George Town.
           </p>
           <p className="mt-3">
-            <strong>Safety Advisory:</strong> Always follow safe meeting practices. Never send advance deposits, travel allowances, or registration fees prior to meeting in person.
+            <strong>Safety Advisory:</strong> Always follow safe meeting practices. Never send advance deposits, travel allowances, or registration fees prior to meeting in person. All advertisers are responsible for their own advertisements.
           </p>
         </section>
       </div>
     </div>
   );
 }
-
-export const dynamic = "force-dynamic";

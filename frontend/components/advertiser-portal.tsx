@@ -1,7 +1,11 @@
 "use client";
 
+import { useSearchParams } from "next/navigation";
+
 import Image from "next/image";
+import { PhotoCropEditor } from "./photo-crop-editor";
 import Link from "next/link";
+import { redirect, useRouter } from "next/navigation";
 import {
   BadgeIndianRupee,
   Check,
@@ -23,13 +27,24 @@ import { FormEvent, useEffect, useMemo, useRef, useState } from "react";
 import { TurnstileWidget } from "@/components/turnstile-widget";
 
 const apiUrl = process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:4000/api/v1";
+function adMediaUrl(url: string) {
+  if (!/^https?:\/\/localhost(?::\d+)?\/api\/v1\//.test(apiUrl)) return url;
+  const match = url.match(/\/api\/v1\/public\/media\/([^/?#]+)(\?[^#]*)?/);
+  return match ? `/api/ad-media/${match[1]}${match[2] || ""}` : url;
+}
+function AdPhoto({ src, alt, className, width, height }: { src: string; alt: string; className: string; width: number; height: number }) {
+  const [failed, setFailed] = useState(false);
+  useEffect(() => setFailed(false), [src]);
+  if (failed) return <div className={`${className} grid place-items-center bg-black/20 p-2 text-center text-xs text-muted`}>Photo unavailable</div>;
+  return <img src={adMediaUrl(src)} alt={alt} width={width} height={height} className={className}
+    onError={() => setFailed(true)} />;
+}
 const supportWhatsapp = process.env.NEXT_PUBLIC_WHATSAPP?.replace(/\D/g, "");
 const supportTelegram = process.env.NEXT_PUBLIC_TELEGRAM;
 const supportEmail = process.env.NEXT_PUBLIC_SUPPORT_EMAIL;
 const paymentQrUrl = process.env.NEXT_PUBLIC_PAYMENT_QR_URL || "/images/payment-qr.jpeg";
 const paymentUpiId = process.env.NEXT_PUBLIC_PAYMENT_UPI_ID || "7317097363@pthdfc";
-const paymentAccountName =
-  process.env.NEXT_PUBLIC_PAYMENT_ACCOUNT_NAME || "Abhishek Kumar Pandey";
+const paymentAccountName = process.env.NEXT_PUBLIC_PAYMENT_ACCOUNT_NAME || "Abhishek Kumar Pandey";
 
 type User = { id: string; email: string; displayName?: string; roles: string[] };
 type Area = { id: string; name: string; slug: string };
@@ -54,6 +69,9 @@ type DashboardData = {
 type Ad = {
   id: string;
   adTitle?: string;
+  subcategory?: string;
+  profileType?: "INDIVIDUAL" | "AGENCY";
+  contactVisibility?: "PUBLIC" | "HIDDEN";
   displayName: string;
   age: number;
   gender?: string;
@@ -93,32 +111,72 @@ type Ad = {
   categories: { category: Category }[];
   services: { service: Service }[];
   locations: { city: City & { state: State & { country: Country } }; area?: Area }[];
-  media: { mediaId: string; media: { secureUrl: string; altText: string } }[];
+  media: { mediaId: string; role: string; media: { secureUrl: string; altText: string; resourceType: string } }[];
 };
 type AdOptions = { countries: Country[]; categories: Category[]; services: Service[] };
 
-async function api<T>(path: string, options?: RequestInit): Promise<T> {
-  const response = await fetch(`${apiUrl}${path}`, {
-    ...options,
-    credentials: "include",
-    headers:
-      options?.body instanceof FormData
-        ? options.headers
-        : { "content-type": "application/json", ...options?.headers },
-  });
-  const payload = (await response.json().catch(() => null)) as
-    (T & { message?: string | string[] }) | null;
+const apiTimeoutMessage =
+  "Backend response nahi de raha. Please kuch seconds baad dobara try karein.";
+
+let advertiserRefresh: Promise<boolean> | undefined;
+
+async function api<T>(path: string, options?: RequestInit, timeoutMs = 15_000, retry = true): Promise<T> {
+  const controller = new AbortController();
+  const timeout = window.setTimeout(() => controller.abort(), timeoutMs);
+  const externalSignal = options?.signal;
+  const abortFromCaller = () => controller.abort();
+  externalSignal?.addEventListener("abort", abortFromCaller, { once: true });
+
+  let response: Response;
+  let payload: (T & { message?: string | string[] }) | null;
+  try {
+    response = await fetch(`${apiUrl}${path}`, {
+      ...options,
+      signal: controller.signal,
+      credentials: "include",
+      headers:
+        options?.body instanceof FormData
+          ? options.headers
+          : { "content-type": "application/json", ...options?.headers },
+    });
+    payload = await response.json().catch(() => {
+      if (controller.signal.aborted) throw new Error(apiTimeoutMessage);
+      return null;
+    }) as (T & { message?: string | string[] }) | null;
+  } catch {
+    if (controller.signal.aborted) throw new Error(apiTimeoutMessage);
+    throw new Error("Backend API se connection nahi ho pa raha. Please dobara try karein.");
+  } finally {
+    window.clearTimeout(timeout);
+    externalSignal?.removeEventListener("abort", abortFromCaller);
+  }
+  if (response.status === 401 && retry && (path === "/auth/me" || path.startsWith("/advertiser/"))) {
+    advertiserRefresh ??= fetch(`${apiUrl}/auth/refresh`, { method: "POST", credentials: "include" })
+      .then((result) => result.ok).catch(() => false).finally(() => { advertiserRefresh = undefined; });
+    if (await advertiserRefresh) return api<T>(path, options, timeoutMs, false);
+  }
   if (!response.ok) {
-    if (response.status === 429) {
-      throw new Error("Bahut zyada attempts ho gaye. Kuch minutes wait karke dobara try karein.");
-    }
     const message = Array.isArray(payload?.message) ? payload.message.join(", ") : payload?.message;
+    if (response.status === 429) {
+      const seconds = Number(response.headers.get("retry-after"));
+      throw new Error(message && !message.includes("ThrottlerException")
+        ? message
+        : seconds > 0
+          ? `Please wait ${seconds} seconds before trying again.`
+          : "Too many login attempts. Please wait 5 minutes before trying again.");
+    }
+    if (response.status >= 500 && !message) {
+      throw new Error("Backend service temporarily unavailable hai. Please dobara try karein.");
+    }
     throw new Error(message || `Request failed (${response.status})`);
   }
   return payload as T;
 }
 
 export function AdvertiserPortal({ dashboard = false }: { dashboard?: boolean }) {
+  const router = useRouter();
+  const searchParams = useSearchParams();
+  const editId = dashboard ? null : searchParams.get("edit");
   const [user, setUser] = useState<User | null>(null);
   const [dashboardData, setDashboardData] = useState<DashboardData | null>(null);
   const [ready, setReady] = useState(false);
@@ -128,10 +186,12 @@ export function AdvertiserPortal({ dashboard = false }: { dashboard?: boolean })
     services: [],
   });
   const [ads, setAds] = useState<Ad[]>([]);
-  const [editing, setEditing] = useState<Ad | null>(null);
   const [message, setMessage] = useState("");
   const [loadError, setLoadError] = useState("");
+  const [optionsReady, setOptionsReady] = useState(false);
   const [busy, setBusy] = useState(false);
+  // Keep an unsuccessfully submitted draft so a retry does not create duplicate ads.
+  const pendingAdId = useRef<string | null>(null);
 
   const refreshAccount = async () => {
     const [nextAds, nextDashboard] = await Promise.all([
@@ -143,24 +203,38 @@ export function AdvertiserPortal({ dashboard = false }: { dashboard?: boolean })
   };
 
   useEffect(() => {
-    Promise.all([
-      api<{ user: User }>("/auth/me").catch(() => null),
-      api<AdOptions>("/public/ad-options"),
-    ])
-      .then(async ([session, adOptions]) => {
+    let active = true;
+
+    if (!dashboard) void api<AdOptions>("/public/ad-options", undefined, 30_000)
+      .then((adOptions) => {
+        if (!active) return;
         setOptions(adOptions);
-        setUser(session?.user ?? null);
-        if (session) await refreshAccount().catch(() => undefined);
-        setReady(true);
+        setOptionsReady(true);
       })
       .catch((error) => {
+        if (!active) return;
         setLoadError(error instanceof Error ? error.message : "API is unavailable");
-        setReady(true);
+        setOptionsReady(true);
       });
-  }, []);
+
+    void api<{ user: User }>("/auth/me", undefined, 5_000)
+      .catch(() => null)
+      .then((session) => {
+        if (!active) return;
+        setUser(session?.user ?? null);
+        setReady(true);
+        if (session) void refreshAccount().catch((error: unknown) => {
+          if (active) setLoadError(error instanceof Error ? error.message : "Could not load dashboard");
+        });
+      });
+
+    return () => {
+      active = false;
+    };
+  }, [dashboard]);
 
   if (!ready) return <Panel>Loading advertiser account…</Panel>;
-  if (loadError) {
+  if (user && loadError) {
     return (
       <Panel>
         <h2 className="text-2xl font-bold">Advertiser service unavailable</h2>
@@ -176,6 +250,7 @@ export function AdvertiserPortal({ dashboard = false }: { dashboard?: boolean })
     );
   }
   if (!user) {
+    if (!dashboard) redirect("/login");
     return (
       <AuthPanel
         onAuthenticated={(next) => {
@@ -186,13 +261,14 @@ export function AdvertiserPortal({ dashboard = false }: { dashboard?: boolean })
     );
   }
 
-  if (dashboard && !editing) {
+
+  if (dashboard) {
     return (
       <Dashboard
         data={dashboardData}
         ads={ads}
         message={message}
-        onEdit={setEditing}
+        onEdit={(ad) => router.push(`/post-ad?edit=${encodeURIComponent(ad.id)}`)}
         onDelete={async (ad) => {
           if (!confirm(`Delete ${ad.displayName}'s advertisement?`)) return;
           await api(`/advertiser/ads/${ad.id}`, { method: "DELETE" });
@@ -204,19 +280,25 @@ export function AdvertiserPortal({ dashboard = false }: { dashboard?: boolean })
           setUser(null);
           setAds([]);
           setDashboardData(null);
+          window.dispatchEvent(new Event("ourly-advertiser-auth-change"));
         }}
       />
     );
   }
 
+  if (!optionsReady || (editId && !dashboardData)) return <Panel>Preparing your ad form...</Panel>;
+  const editing = editId ? ads.find((ad) => ad.id === editId) ?? null : null;
+  if (editId && !editing) return <Panel>Advertisement was not found in your account. <Link href="/account?view=posts" className="text-brand underline">Back to My Posts</Link></Panel>;
+
   return (
     <AdForm
+      key={editing?.id ?? "new"}
       options={options}
       existing={editing}
       busy={busy}
       message={message}
-      onCancel={editing ? () => setEditing(null) : undefined}
-      onSubmit={async (event, turnstileToken) => {
+      onCancel={editing ? () => router.push("/account?view=posts") : undefined}
+      onSubmit={async (event, turnstileToken, photos, photoOrder, coverId, videoFile) => {
         event.preventDefault();
         const formElement = event.currentTarget;
         setBusy(true);
@@ -230,6 +312,9 @@ export function AdvertiserPortal({ dashboard = false }: { dashboard?: boolean })
           const optionalText = (name: string) => String(form.get(name) ?? "").trim() || undefined;
           const body = {
             adTitle: optionalText("adTitle"),
+            subcategory: optionalText("subcategory"),
+            profileType: String(form.get("profileType")),
+            contactVisibility: String(form.get("contactVisibility")),
             displayName: String(form.get("displayName")),
             age: Number(form.get("age")),
             cityId: String(form.get("cityId")),
@@ -237,10 +322,7 @@ export function AdvertiserPortal({ dashboard = false }: { dashboard?: boolean })
             categoryId: String(form.get("categoryId")),
             serviceIds: form.getAll("serviceIds").map(String),
             availabilitySlots: form.getAll("availabilitySlots").map(String),
-            languages: String(form.get("languages"))
-              .split(",")
-              .map((value) => value.trim())
-              .filter(Boolean),
+            languages: form.getAll("languages").map(String),
             shortIntro: String(form.get("shortIntro")),
             fullBio: String(form.get("fullBio")),
             gender: optionalText("gender"),
@@ -261,36 +343,62 @@ export function AdvertiserPortal({ dashboard = false }: { dashboard?: boolean })
             contactTelegram: optionalText("contactTelegram"),
             contactEmail: optionalText("contactEmail"),
           };
-          const ad = editing
-            ? await api<Ad>(`/advertiser/ads/${editing.id}`, {
+          const draftId = editing?.id ?? pendingAdId.current;
+          const ad = draftId
+            ? await api<Ad>(`/advertiser/ads/${draftId}`, {
                 method: "PATCH",
                 body: JSON.stringify(body),
               })
             : await api<Ad>("/advertiser/ads", { method: "POST", body: JSON.stringify(body) });
-          const files = form
-            .getAll("images")
-            .filter((item): item is File => item instanceof File && item.size > 0);
-          for (const file of files) await uploadImage(ad.id, file, body.displayName);
+          pendingAdId.current = ad.id;
+          const uploaded = new Map<string, string>();
+          for (const [index, photo] of photos.entries()) {
+            setMessage(`Uploading photo ${index + 1} of ${photos.length}`);
+            const mediaId = await uploadImage(ad.id, photo.file, body.displayName);
+            uploaded.set(photo.id, mediaId);
+          }
+          const orderedIds = photoOrder.map((id) => uploaded.get(id) ?? id);
+          if (orderedIds.length) await api(`/advertiser/ads/${ad.id}/media/order`, {
+            method: "PATCH", body: JSON.stringify({ mediaIds: orderedIds, coverMediaId: uploaded.get(coverId) ?? coverId }),
+          });
+          if (videoFile) {
+            setMessage("Uploading video");
+            const videoBody = new FormData();
+            videoBody.set("file", videoFile);
+            await api(`/advertiser/ads/${ad.id}/video/upload`, { method: "POST", body: videoBody }, 90_000);
+          }
           const paymentProofFile = form.get("paymentProof");
           let paymentProofMediaId = editing?.paymentProofMediaId;
           if (paymentProofFile instanceof File && paymentProofFile.size > 0) {
+            setMessage("Uploading payment screenshot");
             const proof = await uploadPaymentProof(ad.id, paymentProofFile);
             paymentProofMediaId = proof.id;
           }
           if (!paymentProofMediaId)
             throw new Error("Payment screenshot upload karna required hai.");
-          await api(`/advertiser/ads/${ad.id}/submit`, {
+          const submitOptions = {
             method: "POST",
             body: JSON.stringify({
               turnstileToken: turnstileToken || undefined,
               promotionPlan: String(form.get("promotionPlan")),
+              mediaConsentConfirmed: form.get("mediaConsentConfirmed") === "on",
               paymentProofMediaId,
               paymentReference: optionalText("paymentReference"),
             }),
-          });
+          } satisfies RequestInit;
+          try {
+            await api(`/advertiser/ads/${ad.id}/submit`, submitOptions, 30_000);
+          } catch (firstError) {
+            // The final update is idempotent. Retry once because production database cold starts
+            // can briefly fail after the larger media upload has completed.
+            await api(`/advertiser/ads/${ad.id}/submit`, submitOptions, 30_000).catch(() => {
+              throw firstError;
+            });
+          }
+          pendingAdId.current = null;
           await refreshAccount();
           setMessage("Ad aur payment proof admin verification ke liye submit ho gaya hai.");
-          setEditing(null);
+          router.push("/account?view=posts");
           formElement.reset();
         } catch (error) {
           setMessage(error instanceof Error ? error.message : "Submission failed");
@@ -317,14 +425,16 @@ function Dashboard({
   onDelete: (ad: Ad) => Promise<void>;
   onLogout: () => Promise<void>;
 }) {
+  const search = useSearchParams();
+  const view = search.get("view") || "dashboard";
   if (!data) return <Panel>Loading dashboard…</Panel>;
   const joined = new Intl.DateTimeFormat("en", { dateStyle: "medium" }).format(
     new Date(data.user.createdAt),
   );
   return (
-    <div className="overflow-hidden rounded-[28px] bg-[#f7f4f1] text-[#171717] shadow-2xl">
-      <div className="bg-[linear-gradient(135deg,#b64131,#8f2924)] px-6 py-12 text-center text-white sm:px-10">
-        <h2 className="font-display text-4xl font-bold">Dashboard</h2>
+    <div className="overflow-hidden rounded-[28px] bg-surface text-paper shadow-2xl">
+      <div className="border-b border-[var(--theme-outline)] bg-surface px-6 py-7 sm:px-8">
+        <h2 className="font-display text-4xl font-bold">{view === "posts" ? "My Posts" : view === "profile" ? "Profile" : view === "settings" ? "Settings" : view === "promote" ? "Promote Post" : "Dashboard"}</h2>
         <p className="mt-3">Welcome {data.user.displayName}</p>
       </div>
       <div className="p-5 sm:p-8">
@@ -333,20 +443,20 @@ function Dashboard({
           status is always visible below.
         </div>
         {message ? <LightNotice>{message}</LightNotice> : null}
-        <div className="mt-5 grid gap-5 lg:grid-cols-3">
-          <DashboardCard title="My Adverts" icon={<FileText size={20} />}>
+        <div className={"mt-5 grid gap-5 lg:grid-cols-3 " + (view === "posts" || view === "promote" ? "hidden" : "")}>
+          {view !== "profile" && view !== "settings" ? <DashboardCard title="My Adverts" icon={<FileText size={20} />}>
             <Metric label="Active" value={data.counts.active} tone="green" />
             <Metric label="Expired" value={data.counts.expired} tone="red" />
             <Metric label="Not Published" value={data.counts.unpublished} tone="amber" />
             <Link href="/post-ad" className="rust-button mt-4 flex justify-center gap-2">
               <PlusCircle size={17} /> Post Your Ad
             </Link>
-          </DashboardCard>
-          <DashboardCard title="My Points" icon={<WalletCards size={20} />}>
-            <div className="my-4 rounded-2xl bg-[#fbf7f5] p-8 text-center">
-              <p className="text-xs uppercase text-stone-500">Available points</p>
+          </DashboardCard> : null}
+          {view !== "profile" && view !== "settings" ? <DashboardCard title="My Points" icon={<WalletCards size={20} />}>
+            <div className="my-4 rounded-2xl bg-[var(--theme-background)] p-8 text-center">
+              <p className="text-xs uppercase text-muted">Available points</p>
               <p className="mt-2 text-5xl font-bold text-[#48a863]">{data.user.credits}</p>
-              <p className="text-sm text-stone-600">Points</p>
+              <p className="text-sm text-muted">Points</p>
             </div>
             <a
               href={supportEmail ? `mailto:${supportEmail}` : "/contact"}
@@ -354,18 +464,18 @@ function Dashboard({
             >
               Contact support
             </a>
-          </DashboardCard>
+          </DashboardCard> : null}
           <DashboardCard title="Profile" icon={<CircleUserRound size={20} />}>
             <div className="py-4 text-center">
               <p className="text-xl font-bold">{data.user.displayName}</p>
-              <p className="mt-2 text-sm text-stone-500">{data.user.email}</p>
+              <p className="mt-2 text-sm text-muted">{data.user.email}</p>
               <span className="mt-3 inline-flex rounded-full bg-emerald-100 px-3 py-1 text-xs font-bold text-emerald-700">
                 Email verified
               </span>
-              <p className="mt-2 text-xs text-stone-500">
+              <p className="mt-2 text-xs text-muted">
                 Mobile: {data.user.mobileVerifiedAt ? "Verified" : "Verification available later"}
               </p>
-              <div className="mt-5 rounded-xl border border-stone-200 bg-stone-50 p-4 text-sm">
+              <div className="mt-5 rounded-xl border border-[var(--theme-outline)] bg-[var(--theme-background)] p-4 text-sm">
                 Registered: {joined}
               </div>
             </div>
@@ -379,32 +489,37 @@ function Dashboard({
           </DashboardCard>
         </div>
 
-        <section className="mt-8">
+        {view === "settings" ? <div className="mt-6 rounded-xl border border-[var(--theme-outline)] p-5">
+          <h3 className="text-xl font-bold">Account security</h3>
+          <p className="mt-2 text-muted">Email verification is required each time you sign in. To reset your password, sign out and choose Forgot Password on the login page.</p>
+        </div> : null}
+        {view === "promote" ? <p className="mt-5 rounded-xl border border-[var(--theme-outline)] p-4">Open an editable post to choose your promotion plan and upload payment proof. Promotion starts after admin approval.</p> : null}
+        <section className={view === "profile" || view === "settings" ? "hidden" : "mt-8"}>
           <div className="flex flex-wrap items-center justify-between gap-3">
             <h3 className="text-2xl font-bold">Your advertisements</h3>
-            <span className="text-sm text-stone-500">{ads.length} total</span>
+            <span className="text-sm text-muted">{ads.length} total</span>
           </div>
           <div className="mt-4 space-y-3">
             {ads.length ? (
               ads.map((ad) => (
                 <article
                   key={ad.id}
-                  className="flex flex-wrap gap-4 rounded-2xl border border-stone-200 bg-white p-4"
+                  className="flex flex-wrap gap-4 rounded-2xl border border-[var(--theme-outline)] bg-surface p-4"
                 >
-                  {ad.media[0] ? (
-                    <Image
-                      src={ad.media[0].media.secureUrl}
-                      alt={ad.media[0].media.altText}
+                  {ad.media.find((item) => item.media.resourceType === "IMAGE") ? (
+                    <AdPhoto
+                      src={adMediaUrl(ad.media.find((item) => item.media.resourceType === "IMAGE")!.media.secureUrl)}
+                      alt={ad.media.find((item) => item.media.resourceType === "IMAGE")!.media.altText}
                       width={84}
                       height={104}
                       className="h-26 w-21 rounded-xl object-cover"
                     />
                   ) : (
-                    <div className="h-26 w-21 rounded-xl bg-stone-100" />
+                    <div className="h-26 w-21 rounded-xl bg-[var(--theme-background)]" />
                   )}
                   <div className="min-w-[220px] flex-1">
                     <h4 className="font-bold">{ad.adTitle || ad.displayName}</h4>
-                    <p className="mt-1 text-sm text-stone-500">
+                    <p className="mt-1 text-sm text-muted">
                       {ad.locations[0]?.city.name} · {ad.categories[0]?.category.name}
                     </p>
                     <div className="mt-3 flex flex-wrap gap-2 text-xs font-bold">
@@ -419,7 +534,7 @@ function Dashboard({
                       ) : null}
                     </div>
                     {ad.moderationMessage ? (
-                      <p className="mt-3 rounded-xl bg-stone-50 p-3 text-sm text-stone-600">
+                      <p className="mt-3 rounded-xl bg-[var(--theme-background)] p-3 text-sm text-muted">
                         Admin: {ad.moderationMessage}
                       </p>
                     ) : null}
@@ -443,7 +558,7 @@ function Dashboard({
                 </article>
               ))
             ) : (
-              <div className="rounded-2xl border border-dashed border-stone-300 bg-white p-8 text-center text-stone-500">
+              <div className="rounded-2xl border border-dashed border-[var(--theme-outline)] bg-surface p-8 text-center text-muted">
                 No advertisements yet. Create your first listing.
               </div>
             )}
@@ -464,10 +579,10 @@ function DashboardCard({
   children: React.ReactNode;
 }) {
   return (
-    <article className="rounded-2xl border border-stone-200 bg-white p-6 shadow-lg shadow-stone-300/25">
+    <article className="rounded-2xl border border-[var(--theme-outline)] bg-surface p-6 text-paper shadow-lg shadow-black/10">
       <div className="flex items-center justify-between">
         <h3 className="text-lg font-bold">{title}</h3>
-        <span className="grid size-10 place-items-center rounded-xl bg-[#fcf0ed] text-[#b64131]">
+        <span className="grid size-10 place-items-center rounded-xl bg-[var(--theme-active)] text-[#b64131]">
           {icon}
         </span>
       </div>
@@ -487,63 +602,19 @@ function Metric({
 }) {
   const tones = { green: "text-emerald-600", red: "text-red-600", amber: "text-amber-600" };
   return (
-    <div className="mb-3 flex items-center justify-between rounded-xl border border-stone-200 bg-stone-50 px-4 py-4">
-      <span className="text-sm text-stone-600">{label}</span>
+    <div className="mb-3 flex items-center justify-between rounded-xl border border-[var(--theme-outline)] bg-[var(--theme-background)] px-4 py-4">
+      <span className="text-sm text-muted">{label}</span>
       <strong className={tones[tone]}>{value}</strong>
     </div>
   );
 }
 
-async function uploadMedia(adId: string, file: File, altText: string) {
-  const signed = await api<
-    | { provider: "local" }
-    | {
-        provider: "cloudinary";
-        uploadUrl: string;
-        apiKey: string;
-        signature: string;
-        timestamp: number;
-        params: Record<string, string | number>;
-      }
-  >("/admin/media/signature", {
-    method: "POST",
-    body: JSON.stringify({ resourceType: "image", folder: `profiles/${adId}/images` }),
-  });
-  if (signed.provider === "local") {
-    const localData = new FormData();
-    localData.set("file", file);
-    localData.set("altText", altText);
-    return api<{ id: string }>("/admin/media/local-upload", {
-      method: "POST",
-      body: localData,
-    });
-  }
-  const data = new FormData();
-  data.set("file", file);
-  data.set("api_key", signed.apiKey);
-  data.set("signature", signed.signature);
-  data.set("timestamp", String(signed.timestamp));
-  Object.entries(signed.params).forEach(([key, value]) => data.set(key, String(value)));
-  const uploadedResponse = await fetch(signed.uploadUrl, { method: "POST", body: data });
-  const uploaded = await uploadedResponse.json();
-  if (!uploadedResponse.ok) throw new Error(uploaded?.error?.message || "Image upload failed");
-  return api<{ id: string }>("/admin/media/complete", {
-    method: "POST",
-    body: JSON.stringify({
-      cloudinaryPublicId: uploaded.public_id,
-      assetId: uploaded.asset_id,
-      secureUrl: uploaded.secure_url,
-      resourceType: "image",
-      format: uploaded.format,
-      width: uploaded.width,
-      height: uploaded.height,
-      bytes: uploaded.bytes,
-      folder: uploaded.folder,
-      version: String(uploaded.version),
-      signature: uploaded.signature,
-      altText,
-    }),
-  });
+async function uploadMedia(adId: string, file: File, altText: string, kind = "image") {
+  const body = new FormData();
+  body.set("file", file);
+  body.set("altText", altText);
+  body.set("kind", kind);
+  return api<{ id: string }>(`/advertiser/ads/${adId}/media/upload`, { method: "POST", body }, 45_000);
 }
 
 async function uploadImage(adId: string, file: File, altText: string) {
@@ -552,15 +623,83 @@ async function uploadImage(adId: string, file: File, altText: string) {
     method: "POST",
     body: JSON.stringify({ mediaId: media.id }),
   });
+  return media.id;
 }
 
 async function uploadPaymentProof(adId: string, file: File) {
-  return uploadMedia(adId, file, "Promotion payment screenshot");
+  return uploadMedia(adId, file, "Promotion payment screenshot", "payment");
 }
 
-function AuthPanel({ onAuthenticated }: { onAuthenticated: (user: User) => void }) {
-  const [view, setView] = useState<"login" | "register" | "verify" | "forgot" | "reset">("login");
+type LoginChallenge = { email: string; challenge: string; resendAfterSeconds: number };
+
+export function AdvertiserAuthPage({ mode }: { mode: "login" | "register" }) {
+  const router = useRouter();
+  const authPanel = (
+    <AuthPanel
+      initialView={mode}
+      standalone
+      onAuthenticated={() => router.replace("/post-ad")}
+      onRegistered={() => router.replace("/login")}
+    />
+  );
+
+  return (
+    <div className="site-container advertiser-login-page">
+      {mode === "login" ? (
+        <div className="advertiser-login-layout">
+          {authPanel}
+          <div className="advertiser-login-photo">
+            <Image
+              src="/login/warmly-lit-portrait.png"
+              alt="Warmly lit portrait of an adult woman"
+              fill
+              priority
+              sizes="(min-width: 1024px) 44vw, 100vw"
+              className="object-cover object-center"
+            />
+          </div>
+        </div>
+      ) : (
+        <div className="advertiser-login-layout advertiser-signup-layout">
+          <div className="advertiser-login-photo advertiser-signup-photo">
+            <Image
+              src="/images/signup-lavender-portrait.png"
+              alt="Portrait of an adult woman in lavender activewear"
+              fill
+              priority
+              sizes="(min-width: 1024px) 48vw, 100vw"
+              className="object-cover object-top"
+            />
+          </div>
+          {authPanel}
+        </div>
+      )}
+    </div>
+  );
+}
+
+function AuthPanel({
+  onAuthenticated,
+  initialView = "login",
+  standalone = false,
+  onRegistered,
+}: {
+  onAuthenticated: (user: User) => void;
+  initialView?: "login" | "register";
+  standalone?: boolean;
+  onRegistered?: () => void;
+}) {
+  const [view, setView] = useState<"login" | "register" | "verify" | "forgot" | "reset" | "login-code">(initialView);
   const [email, setEmail] = useState("");
+  const [challenge, setChallenge] = useState("");
+  const [digits, setDigits] = useState<string[]>(Array(6).fill(""));
+  function showLoginCode(result: LoginChallenge) {
+    setEmail(result.email);
+    setChallenge(result.challenge);
+    setDigits(Array(6).fill(""));
+    setCountdown(result.resendAfterSeconds);
+    setView("login-code");
+  }
   const [message, setMessage] = useState("");
   const [success, setSuccess] = useState("");
   const [busy, setBusy] = useState(false);
@@ -582,33 +721,33 @@ function AuthPanel({ onAuthenticated }: { onAuthenticated: (user: User) => void 
   };
   const title =
     view === "login"
-      ? "Welcome Back"
+      ? "Advertiser Login"
       : view === "register"
-        ? "Create Your Account"
-        : view === "verify"
+        ? "Free Sign Up"
+        : (view === "verify" || view === "login-code")
           ? "Verify Your Email"
           : view === "forgot"
             ? "Forgot Password"
             : "Reset Password";
   const subtitle =
     view === "login"
-      ? "Login to manage your listings and connect with clients"
+      ? "Log in to post and manage your ads."
       : view === "register"
         ? "Create a secure advertiser account to publish and manage listings"
-        : view === "verify"
+        : (view === "verify" || view === "login-code")
           ? `Enter the 6-digit OTP sent to ${maskEmail(email)}`
           : "Recover access using your registered email address";
 
   return (
-    <div className="mx-auto max-w-3xl overflow-hidden rounded-[28px] border border-[#d64f7b]/65 bg-[radial-gradient(circle_at_top_right,rgba(214,79,123,0.18),transparent_34%),linear-gradient(145deg,#1b171d,#0e0c10)] text-[#f8f3f5] shadow-[0_28px_90px_rgba(0,0,0,0.48)]">
-      <div className="border-b border-[#d64f7b]/45 bg-[linear-gradient(135deg,#2a1720,#151218)] px-6 py-10 text-center text-white">
+    <div className="advertiser-auth mx-auto max-w-3xl overflow-hidden rounded-[28px] border shadow-xl">
+      <div className="advertiser-auth-heading border-b px-6 py-10 text-center">
         <h2 className="font-display text-4xl font-bold">{title}</h2>
-        <p className="mt-3 text-white/90">{subtitle}</p>
+        <p className="mt-3 text-[color:var(--auth-muted)]">{subtitle}</p>
       </div>
       <div className="mx-auto max-w-xl p-5 sm:p-9">
-        <div className="rounded-2xl border border-[#d64f7b]/45 bg-[#151219]/95 p-6 shadow-[0_22px_60px_rgba(0,0,0,0.38)] sm:p-8">
+        <div className="advertiser-auth-form rounded-2xl border p-6 shadow-sm sm:p-8">
           {success ? (
-            <p className="mb-5 rounded-xl border border-emerald-400/35 bg-emerald-500/10 p-4 text-center text-sm text-emerald-200">
+            <p className="mb-5 rounded-xl border border-emerald-400/35 bg-emerald-500/10 p-4 text-center text-sm text-[color:var(--auth-success)]">
               {success}
             </p>
           ) : null}
@@ -633,6 +772,7 @@ function AuthPanel({ onAuthenticated }: { onAuthenticated: (user: User) => void 
                     }),
                   });
                   onAuthenticated(result.user);
+                  window.dispatchEvent(new Event("ourly-advertiser-auth-change"));
                 } catch (error) {
                   const text = error instanceof Error ? error.message : "Login failed";
                   setMessage(text);
@@ -644,10 +784,11 @@ function AuthPanel({ onAuthenticated }: { onAuthenticated: (user: User) => void 
             >
               <LightInput
                 name="email"
-                label="Email Address"
+                label="Email ID"
                 type="email"
                 required
                 placeholder="Enter your email"
+                autoComplete="username"
                 defaultValue={email}
               />
               <label>
@@ -655,6 +796,7 @@ function AuthPanel({ onAuthenticated }: { onAuthenticated: (user: User) => void 
                 <div className="relative">
                   <input
                     name="password"
+                    autoComplete="current-password"
                     type={showPassword ? "text" : "password"}
                     minLength={10}
                     required
@@ -672,19 +814,35 @@ function AuthPanel({ onAuthenticated }: { onAuthenticated: (user: User) => void 
                 </div>
               </label>
               <TurnstileWidget action="advertiser_login" theme="dark" onToken={setTurnstileToken} />
-              <label className="flex items-center gap-2 text-sm text-white/70">
-                <input type="checkbox" className="accent-[#b64131]" /> Remember me
+              <label className="flex items-center gap-2 text-sm text-[color:var(--auth-muted)]">
+                <input type="checkbox" className="accent-[var(--auth-link)]" /> Remember me
               </label>
-              <button disabled={busy} className="rust-button min-h-12 disabled:opacity-60">
+              <button disabled={busy} className="advertiser-auth-submit min-h-12 disabled:opacity-60">
                 {busy ? "Please wait…" : "Login"}
               </button>
               <button
                 type="button"
                 onClick={() => switchView("forgot")}
-                className="text-sm font-semibold text-[#f06a91]"
+                className="text-sm font-semibold text-[color:var(--auth-link)]"
               >
                 Forgot Password?
               </button>
+              <p className="text-center text-sm text-[color:var(--auth-muted)]">
+                New here?{" "}
+                {standalone ? (
+                  <Link href="/signup" className="font-bold text-[color:var(--auth-link)] underline">
+                    Free Sign Up
+                  </Link>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => switchView("register")}
+                    className="font-bold text-[color:var(--auth-link)] underline"
+                  >
+                    Free Sign Up
+                  </button>
+                )}
+              </p>
             </form>
           ) : null}
 
@@ -698,7 +856,14 @@ function AuthPanel({ onAuthenticated }: { onAuthenticated: (user: User) => void 
                 const form = new FormData(event.currentTarget);
                 const password = String(form.get("password"));
                 const confirmPassword = String(form.get("confirmPassword"));
-                const registerEmail = String(form.get("email"));
+                const registerEmail = String(form.get("email")).trim();
+                const [firstName = "", ...remainingNames] = String(form.get("fullName")).trim().split(/\s+/);
+                const lastName = remainingNames.join(" ");
+                if (firstName.length < 2 || firstName.length > 80 || !lastName || lastName.length > 80) {
+                  setMessage("Enter your first and last name in the Full Name field.");
+                  setBusy(false);
+                  return;
+                }
                 if (password !== confirmPassword) {
                   setMessage("Passwords do not match");
                   setBusy(false);
@@ -708,10 +873,10 @@ function AuthPanel({ onAuthenticated }: { onAuthenticated: (user: User) => void 
                   await api("/auth/register", {
                     method: "POST",
                     body: JSON.stringify({
-                      firstName: form.get("firstName"),
-                      lastName: form.get("lastName"),
+                      firstName,
+                      lastName,
                       email: registerEmail,
-                      mobile: form.get("mobile") || undefined,
+                      mobile: String(form.get("mobile")).trim(),
                       password,
                       termsAccepted: form.get("termsAccepted") === "true",
                       turnstileToken: turnstileToken || undefined,
@@ -728,17 +893,28 @@ function AuthPanel({ onAuthenticated }: { onAuthenticated: (user: User) => void 
                 }
               }}
             >
-              <LightInput name="firstName" label="First Name" minLength={2} required />
-              <LightInput name="lastName" label="Last Name" minLength={1} required />
-              <LightInput name="email" label="Email Address" type="email" required />
+              <LightInput
+                name="fullName"
+                label="Full Name"
+                autoComplete="name"
+                placeholder="First and last name"
+                maxLength={161}
+                required
+              />
+              <LightInput name="email" label="Email ID" type="email" autoComplete="email" required />
               <LightInput
                 name="mobile"
-                label="Mobile Number"
+                label="Phone Number"
                 type="tel"
-                placeholder="Saved now, verified later"
+                autoComplete="tel"
+                minLength={8}
+                maxLength={21}
+                placeholder="Include country code if applicable"
+                required
               />
               <LightInput
                 name="password"
+                autoComplete="new-password"
                 label="Password"
                 type="password"
                 minLength={10}
@@ -746,21 +922,26 @@ function AuthPanel({ onAuthenticated }: { onAuthenticated: (user: User) => void 
               />
               <LightInput
                 name="confirmPassword"
+                autoComplete="new-password"
                 label="Confirm Password"
                 type="password"
                 minLength={10}
                 required
               />
               <div className="sm:col-span-2">
-                <TurnstileWidget action="advertiser_register" theme="dark" onToken={setTurnstileToken} />
+                <TurnstileWidget
+                  action="advertiser_register"
+                  theme="dark"
+                  onToken={setTurnstileToken}
+                />
               </div>
-              <label className="flex gap-3 text-sm leading-6 text-white/65 sm:col-span-2">
+              <label className="flex gap-3 text-sm leading-6 text-[color:var(--auth-muted)] sm:col-span-2">
                 <input
                   type="checkbox"
                   name="termsAccepted"
                   value="true"
                   required
-                  className="mt-1 size-4 accent-[#b64131]"
+                  className="mt-1 size-4 accent-[var(--auth-link)]"
                 />
                 <span>
                   I am 18+ and agree to the Terms, Privacy Policy and lawful-content rules.
@@ -768,10 +949,79 @@ function AuthPanel({ onAuthenticated }: { onAuthenticated: (user: User) => void 
               </label>
               <button
                 disabled={busy}
-                className="rust-button min-h-12 sm:col-span-2 disabled:opacity-60"
+                className="advertiser-auth-submit min-h-12 sm:col-span-2 disabled:opacity-60"
               >
                 {busy ? "Sending OTP…" : "Create Account"}
               </button>
+            </form>
+          ) : null}
+
+          {view === "login-code" ? (
+            <form className="grid gap-5" onSubmit={async (event) => {
+              event.preventDefault();
+              setBusy(true);
+              setMessage("");
+              try {
+                const result = await api<{ user: User }>("/auth/login/verify", {
+                  method: "POST", body: JSON.stringify({ challenge, code: digits.join("") }),
+                });
+                onAuthenticated(result.user);
+                window.dispatchEvent(new Event("ourly-advertiser-auth-change"));
+              } catch (error) {
+                setMessage(error instanceof Error ? error.message : "Verification failed");
+              } finally {
+                setBusy(false);
+              }
+            }}>
+              <div className="otp-digit-group" role="group" aria-label="Six-digit email code">
+                {digits.map((digit, index) => (
+                  <input key={index} data-login-digit={index} aria-label={`Digit ${index + 1}`}
+                    className="otp-digit-input" type="text" placeholder="0" value={digit} inputMode="numeric"
+                    autoComplete={index === 0 ? "one-time-code" : "off"} required disabled={busy}
+                    onChange={(event) => {
+                      const value = event.target.value.replace(/\D/g, "");
+                      if (value.length === 6) {
+                        setDigits(value.split(""));
+                        document.querySelector<HTMLInputElement>('[data-login-digit="5"]')?.focus();
+                        return;
+                      }
+                      setDigits((current) => current.map((item, at) => at === index ? value.slice(-1) : item));
+                      if (value && index < 5) document.querySelector<HTMLInputElement>(`[data-login-digit="${index + 1}"]`)?.focus();
+                    }}
+                    onKeyDown={(event) => {
+                      if (event.key === "Backspace" && !digit && index > 0)
+                        document.querySelector<HTMLInputElement>(`[data-login-digit="${index - 1}"]`)?.focus();
+                    }}
+                    onPaste={(event) => {
+                      const value = event.clipboardData.getData("text").replace(/\D/g, "");
+                      if (value.length !== 6) return;
+                      event.preventDefault();
+                      setDigits(value.split(""));
+                      document.querySelector<HTMLInputElement>('[data-login-digit="5"]')?.focus();
+                    }} />
+                ))}
+              </div>
+              <button disabled={busy || digits.join("").length !== 6} className="advertiser-auth-submit min-h-12 disabled:opacity-60">
+                {busy ? "Please wait" : "Verify and Continue"}
+              </button>
+              <div className="flex flex-wrap justify-between gap-3 text-sm">
+                <button type="button" disabled={busy} onClick={() => switchView("login")}>Change email</button>
+                <button type="button" disabled={busy || countdown > 0} className="disabled:opacity-50" onClick={async () => {
+                  setBusy(true);
+                  setMessage("");
+                  try {
+                    const result = await api<LoginChallenge>("/auth/login/resend", {
+                      method: "POST", body: JSON.stringify({ challenge }),
+                    });
+                    showLoginCode(result);
+                    setSuccess("A new code was sent.");
+                  } catch (error) {
+                    setMessage(error instanceof Error ? error.message : "Could not resend code");
+                  } finally {
+                    setBusy(false);
+                  }
+                }}>{countdown > 0 ? `Resend in ${countdown}s` : "Resend code"}</button>
+              </div>
             </form>
           ) : null}
 
@@ -792,6 +1042,10 @@ function AuthPanel({ onAuthenticated }: { onAuthenticated: (user: User) => void 
                       purpose: "REGISTRATION",
                     }),
                   });
+                  if (onRegistered) {
+                    onRegistered();
+                    return;
+                  }
                   setView("login");
                   setSuccess(
                     "Account created successfully! Your email has been verified. Please login.",
@@ -803,9 +1057,9 @@ function AuthPanel({ onAuthenticated }: { onAuthenticated: (user: User) => void 
                 }
               }}
             >
-              <div className="rounded-xl border border-[#d64f7b]/35 bg-white/[0.04] p-5 text-center">
-                <p className="text-sm text-white/55">OTP expires in</p>
-                <p className="mt-2 text-2xl font-bold text-[#f06a91]">
+              <div className="rounded-xl border border-[var(--auth-border)] bg-[var(--auth-subtle)] p-5 text-center">
+                <p className="text-sm text-[color:var(--auth-muted)]">OTP expires in</p>
+                <p className="mt-2 text-2xl font-bold text-[color:var(--auth-link)]">
                   {formatCountdown(countdown)}
                 </p>
               </div>
@@ -819,11 +1073,11 @@ function AuthPanel({ onAuthenticated }: { onAuthenticated: (user: User) => void 
                 required
                 placeholder="Enter 6-digit OTP"
               />
-              <p className="rounded-xl border border-sky-400/30 bg-sky-400/10 p-4 text-xs leading-5 text-sky-200">
+              <p className="rounded-xl border border-sky-400/30 bg-sky-400/10 p-4 text-xs leading-5 text-[color:var(--auth-info)]">
                 Email verification is required before login. Mobile verification will be added later
                 without changing your account.
               </p>
-              <button disabled={busy} className="rust-button min-h-12 disabled:opacity-60">
+              <button disabled={busy} className="advertiser-auth-submit min-h-12 disabled:opacity-60">
                 {busy ? "Verifying…" : "Verify OTP"}
               </button>
               <button
@@ -845,7 +1099,7 @@ function AuthPanel({ onAuthenticated }: { onAuthenticated: (user: User) => void 
                     setBusy(false);
                   }
                 }}
-                className="mx-auto rounded-xl border border-[#d64f7b] bg-white/[0.03] px-5 py-2.5 text-sm font-semibold text-[#f06a91] disabled:opacity-40"
+                className="mx-auto rounded-xl border border-[var(--auth-border)] bg-[var(--auth-subtle)] px-5 py-2.5 text-sm font-semibold text-[color:var(--auth-link)] disabled:opacity-40"
               >
                 {countdown > 540 ? `Resend in ${countdown - 540}s` : "Resend OTP"}
               </button>
@@ -878,7 +1132,7 @@ function AuthPanel({ onAuthenticated }: { onAuthenticated: (user: User) => void 
               }}
             >
               <LightInput name="email" label="Registered Email" type="email" required />
-              <button disabled={busy} className="rust-button min-h-12">
+              <button disabled={busy} className="advertiser-auth-submit min-h-12">
                 {busy ? "Sending…" : "Send Password Reset OTP"}
               </button>
             </form>
@@ -934,40 +1188,45 @@ function AuthPanel({ onAuthenticated }: { onAuthenticated: (user: User) => void 
               />
               <LightInput
                 name="confirmPassword"
+                autoComplete="new-password"
                 label="Confirm New Password"
                 type="password"
                 minLength={10}
                 required
               />
-              <button disabled={busy} className="rust-button min-h-12">
+              <button disabled={busy} className="advertiser-auth-submit min-h-12">
                 {busy ? "Resetting…" : "Reset Password"}
               </button>
             </form>
           ) : null}
 
           {message ? <LightNotice>{message}</LightNotice> : null}
-          {view === "login" || view === "register" ? (
+          {standalone && initialView === "register" ? (
+            <Link href="/login" className="mt-6 block text-center text-sm font-semibold text-[color:var(--auth-link)]">
+              Already registered? Login
+            </Link>
+          ) : view === "register" ? (
             <button
-              className="mt-6 w-full text-center text-sm font-semibold text-[#f06a91]"
-              onClick={() => switchView(view === "login" ? "register" : "login")}
+              className="mt-6 w-full text-center text-sm font-semibold text-[color:var(--auth-link)]"
+              onClick={() => switchView("login")}
             >
-              {view === "login"
-                ? "Don't have an account? Create Account"
-                : "Already registered? Login"}
+              Already registered? Login
             </button>
-          ) : (
+          ) : view !== "login" ? (
             <button
-              className="mt-6 w-full text-center text-sm font-semibold text-[#f06a91]"
+              className="mt-6 w-full text-center text-sm font-semibold text-[color:var(--auth-link)]"
               onClick={() => switchView("login")}
             >
               Back to login
             </button>
-          )}
+          ) : null}
         </div>
       </div>
     </div>
   );
 }
+
+type SelectedPhoto = { id: string; file: File; url: string };
 
 function AdForm({
   options,
@@ -981,7 +1240,7 @@ function AdForm({
   existing: Ad | null;
   busy: boolean;
   message: string;
-  onSubmit: (event: FormEvent<HTMLFormElement>, turnstileToken: string) => void;
+  onSubmit: (event: FormEvent<HTMLFormElement>, turnstileToken: string, photos: SelectedPhoto[], photoOrder: string[], coverId: string, videoFile: File | null) => void;
   onCancel?: () => void;
 }) {
   const existingCountryId = existing?.locations[0]?.city.state.country.id;
@@ -995,35 +1254,88 @@ function AdForm({
   const availableStates = countries.find((country) => country.id === countryId)?.states ?? [];
   const cities = availableStates.find((state) => state.id === stateId)?.cities ?? [];
   const [cityId, setCityId] = useState(existingCityId ?? cities[0]?.id ?? "");
+  const [areaId, setAreaId] = useState(existingAreaId ?? "");
   const areas = cities.find((city) => city.id === cityId)?.areas ?? [];
-  const [photoPreviews, setPhotoPreviews] = useState<string[]>([]);
-  const [paymentPreview, setPaymentPreview] = useState(existing?.paymentProofUrl ?? "");
+  const existingPhotos = existing?.media.filter((item) => item.role !== "VIDEO") ?? [];
+  const existingVideo = existing?.media.find((item) => item.role === "VIDEO");
+  const [selectedPhotos, setSelectedPhotos] = useState<SelectedPhoto[]>([]);
+  const [removedSavedPhotoIds, setRemovedSavedPhotoIds] = useState<string[]>([]);
+  const [removingPhotoId, setRemovingPhotoId] = useState<string | null>(null);
+  const [photoOrder, setPhotoOrder] = useState<string[]>(existingPhotos.map((item) => item.mediaId));
+  const [coverId, setCoverId] = useState(existingPhotos.find((item) => item.role === "PRIMARY")?.mediaId ?? existingPhotos[0]?.mediaId ?? "");
+  const [videoFile, setVideoFile] = useState<File | null>(null);
+  const [videoPreview, setVideoPreview] = useState("");
+  const [cropId, setCropId] = useState<string | null>(null);
+  const [paymentPreview, setPaymentPreview] = useState(existing?.paymentProofUrl ? adMediaUrl(existing.paymentProofUrl) : "");
   const [formMessage, setFormMessage] = useState("");
   const [turnstileToken, setTurnstileToken] = useState("");
-  const [step, setStep] = useState<1 | 2 | 3>(1);
+  const [step, setStep] = useState<1 | 2 | 3 | 4>(1);
   const [selectedPlan, setSelectedPlan] = useState<"PRIME" | "VIP" | "HIGHLIGHT">(
     existing?.promotionPlan ?? "PRIME",
   );
   const formRef = useRef<HTMLFormElement>(null);
+  const contentRef = useRef<HTMLDivElement>(null);
 
-  const goToStep = (nextStep: 1 | 2 | 3) => {
-    if (nextStep > step && formRef.current) {
-      const fields = Array.from(
-        formRef.current.querySelectorAll<
-          HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement
-        >(
-          `[data-wizard-step="${step}"] input, [data-wizard-step="${step}"] select, [data-wizard-step="${step}"] textarea`,
-        ),
-      );
-      const invalid = fields.find((field) => !field.checkValidity());
-      if (invalid) {
-        invalid.reportValidity();
-        return;
-      }
+  const addPhotos = (files: File[]) => {
+    if (files.length + photoOrder.length > 10) {
+      setFormMessage("Maximum 10 photos upload kar sakte hain.");
+      return;
     }
+    if (files.some((file) => !["image/jpeg", "image/png", "image/webp"].includes(file.type) || file.size > 5 * 1024 * 1024)) {
+      setFormMessage("Each photo must be JPG, PNG or WebP and 5 MB or smaller.");
+      return;
+    }
+    const added = files.map((file) => ({ id: crypto.randomUUID(), file, url: URL.createObjectURL(file) }));
+    setSelectedPhotos((current) => [...current, ...added]);
+    setPhotoOrder((current) => [...current, ...added.map((photo) => photo.id)]);
+    if (!coverId && added[0]) setCoverId(added[0].id);
+    setFormMessage("");
+  };
+
+  const movePhoto = (id: string, direction: -1 | 1) => {
+    setPhotoOrder((current) => {
+      const index = current.indexOf(id);
+      const next = index + direction;
+      if (index < 0 || next < 0 || next >= current.length) return current;
+      const copy = [...current];
+      [copy[index], copy[next]] = [copy[next]!, copy[index]!];
+      return copy;
+    });
+  };
+
+  const validateStep = (section: 1 | 2 | 3 | 4) => {
+    const form = formRef.current;
+    if (!form) return false;
+    const issue = section === 1 && !form.querySelector('input[name="languages"]:checked')
+      ? "Select at least one language."
+      : section === 2 && (form.elements.namedItem("contactVisibility") as HTMLSelectElement | null)?.value === "PUBLIC" &&
+        !["contactPhone", "contactWhatsapp", "contactTelegram", "contactEmail"].some((name) =>
+          (form.elements.namedItem(name) as HTMLInputElement | null)?.value.trim())
+        ? "Add at least one public contact method, or choose to hide contact details."
+        : section === 3 && !photoOrder.length ? "Upload at least one photo." : "";
+    const fields = Array.from(form.querySelectorAll<HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement>(
+      `[data-wizard-step="${section}"] input, [data-wizard-step="${section}"] select, [data-wizard-step="${section}"] textarea`,
+    ));
+    const invalid = fields.find((field) => !field.checkValidity());
+    if (!issue && !invalid) return true;
+    setStep(section);
+    setFormMessage(issue || "Please complete the required fields in this section.");
+    requestAnimationFrame(() => {
+      invalid?.scrollIntoView({ behavior: "smooth", block: "center" });
+      invalid?.reportValidity();
+    });
+    return false;
+  };
+
+  const goToStep = (nextStep: 1 | 2 | 3 | 4, validateForward = true) => {
+    if (validateForward && nextStep > step && !validateStep(step)) return;
     setFormMessage("");
     setStep(nextStep);
-    formRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
+    if (window.matchMedia("(min-width: 1024px)").matches) {
+      contentRef.current?.scrollTo({ top: 0, behavior: "smooth" });
+    } else {
+      formRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
+    }
   };
 
   const selectedServices = useMemo(
@@ -1038,43 +1350,30 @@ function AdForm({
   return (
     <form
       ref={formRef}
-      onSubmit={(event) => onSubmit(event, turnstileToken)}
-      className="overflow-hidden rounded-[30px] border border-[#d64f7b]/65 bg-[radial-gradient(circle_at_top_right,rgba(214,79,123,0.16),transparent_32%),linear-gradient(145deg,#1b171d,#0f0d11)] text-[#f8f3f5] shadow-[0_28px_90px_rgba(0,0,0,0.48)]"
+      noValidate
+      onSubmit={(event) => {
+        event.preventDefault();
+        for (const section of [1, 2, 3, 4] as const) if (!validateStep(section)) return;
+        onSubmit(event, turnstileToken, selectedPhotos, photoOrder, coverId, videoFile);
+      }}
+      className="grid overflow-hidden rounded-[30px] border border-brand/65 advertiser-auth shadow-[0_28px_90px_rgba(0,0,0,0.48)] lg:grid-cols-[minmax(0,1fr)_240px]"
     >
-      <div className="border-b border-[#d64f7b]/45 bg-[linear-gradient(135deg,#2b1721,#151218)] px-6 py-8 text-center text-white">
-        <h2 className="font-display text-3xl font-bold">
+      <div className="advertiser-form-header border-b px-5 py-4 text-center sm:px-6 sm:py-5 lg:col-span-2">
+        <h2 className="font-display text-2xl font-bold sm:text-3xl">
           {existing ? "Edit Your Ad" : "Post Your Ad"}
         </h2>
-        <p className="mt-2 text-sm text-white/85">
+        <p className="mt-1 text-sm text-[color:var(--auth-muted)]">
           Fill in the details to submit your listing for admin approval
         </p>
+        {(!options.categories.length || !options.countries.length) && (
+          <p className="advertiser-form-warning mt-2 rounded-lg border px-3 py-2 text-sm leading-5">
+            Categories or locations are not configured yet. An admin needs to publish them before an ad can be submitted.
+          </p>
+        )}
       </div>
-      <div className="space-y-8 p-5 sm:p-8">
-        <ol className="grid grid-cols-3 gap-2 rounded-2xl border border-[#d64f7b]/45 bg-black/30 p-2 shadow-[0_12px_30px_rgba(0,0,0,0.3)]">
-          {[
-            [1, "Details"],
-            [2, "Photos"],
-            [3, "Payment"],
-          ].map(([number, label]) => (
-            <li
-              key={number}
-              className={`flex min-w-0 items-center justify-center gap-2 rounded-xl px-2 py-3 text-xs font-bold sm:text-sm ${
-                step === number
-                  ? "bg-[linear-gradient(135deg,#d64f7b,#9d3157)] text-white shadow-lg"
-                  : Number(number) < step
-                    ? "bg-emerald-400/10 text-emerald-300"
-                    : "text-white/50"
-              }`}
-            >
-              <span className="grid size-6 shrink-0 place-items-center rounded-full border border-current/30">
-                {Number(number) < step ? <Check size={14} /> : number}
-              </span>
-              <span className="truncate">{label}</span>
-            </li>
-          ))}
-        </ol>
+      <div ref={contentRef} className="advertiser-form-scroll min-h-0 space-y-8 p-5 sm:p-8">
         <div data-wizard-step="1" className={step === 1 ? "space-y-8" : "hidden"}>
-          <FormSection title="Category & Location">
+          <FormSection title="Basic Information">
             <label className="sm:col-span-2">
               <LightLabel>Category *</LightLabel>
               <select
@@ -1092,81 +1391,22 @@ function AdForm({
               </select>
             </label>
             <label>
-              <LightLabel>Country *</LightLabel>
-              <select
-                className={lightFieldClass}
-                value={countryId}
-                onChange={(event) => {
-                  const nextCountry = event.target.value;
-                  const nextStates =
-                    countries.find((country) => country.id === nextCountry)?.states ?? [];
-                  const nextState = nextStates[0];
-                  setCountryId(nextCountry);
-                  setStateId(nextState?.id ?? "");
-                  setCityId(nextState?.cities[0]?.id ?? "");
-                }}
-                required
-              >
-                <option value="">Select Country</option>
-                {countries.map((country) => (
-                  <option key={country.id} value={country.id}>
-                    {country.name}
-                  </option>
-                ))}
+              <LightLabel>Subcategory</LightLabel>
+              <select name="subcategory" className={lightFieldClass} defaultValue={existing?.subcategory ?? ""}>
+                <option value="">Select Subcategory</option>
+                {options.services.map((service) => <option key={service.id} value={service.name}>{service.name}</option>)}
               </select>
             </label>
             <label>
-              <LightLabel>State / Region *</LightLabel>
-              <select
-                className={lightFieldClass}
-                value={stateId}
-                onChange={(event) => {
-                  const nextStateId = event.target.value;
-                  const nextState = availableStates.find((state) => state.id === nextStateId);
-                  setStateId(nextStateId);
-                  setCityId(nextState?.cities[0]?.id ?? "");
-                }}
-                required
-              >
-                <option value="">Select State / Region</option>
-                {availableStates.map((state) => (
-                  <option key={state.id} value={state.id}>
-                    {state.name}
-                  </option>
-                ))}
-              </select>
-            </label>
-            <label>
-              <LightLabel>City *</LightLabel>
-              <select
-                name="cityId"
-                className={lightFieldClass}
-                value={cityId}
-                onChange={(event) => setCityId(event.target.value)}
-                required
-              >
-                <option value="">Select City</option>
-                {cities.map((city) => (
-                  <option key={city.id} value={city.id}>
-                    {city.name}
-                  </option>
-                ))}
-              </select>
-            </label>
-            <label>
-              <LightLabel>Area</LightLabel>
-              <select name="areaId" className={lightFieldClass} defaultValue={existingAreaId ?? ""}>
-                <option value="">All Areas</option>
-                {areas.map((area) => (
-                  <option key={area.id} value={area.id}>
-                    {area.name}
-                  </option>
-                ))}
+              <LightLabel>Profile Type *</LightLabel>
+              <select name="profileType" className={lightFieldClass} defaultValue={existing?.profileType ?? "INDIVIDUAL"} required>
+                <option value="INDIVIDUAL">Individual</option>
+                <option value="AGENCY">Agency</option>
               </select>
             </label>
           </FormSection>
 
-          <div className="rounded-xl border border-amber-400/35 bg-amber-400/10 p-4 text-sm leading-6 text-amber-100">
+          <div className="advertiser-safety-note rounded-xl border p-4 text-sm leading-6">
             <strong>Please note — prohibited:</strong> minors, coercion, trafficking, stolen media,
             abusive language, third-party contact details, explicit photos or unlawful services.
           </div>
@@ -1174,7 +1414,7 @@ function AdForm({
           <FormSection title="Ad Details">
             <LightInput
               name="adTitle"
-              label="Title *"
+              label="Ad Title *"
               defaultValue={existing?.adTitle}
               minLength={5}
               maxLength={100}
@@ -1184,19 +1424,20 @@ function AdForm({
             />
             <LightInput
               name="displayName"
-              label="Model / Display Name *"
+              label="Display Name *"
               defaultValue={existing?.displayName}
               minLength={2}
               maxLength={100}
               required
             />
-            <LightInput
-              name="languages"
-              label="Languages *"
-              defaultValue={existing?.languages.join(", ")}
-              required
-              placeholder="Hindi, English"
-            />
+            <div className="sm:col-span-2">
+              <LightLabel>Languages * (select all that apply)</LightLabel>
+              <div className="mt-2 flex flex-wrap gap-2">
+                {["English", "Hindi", "Bengali", "Tamil", "Telugu", "Marathi", "Gujarati", "Punjabi", "Kannada", "Malayalam", "Urdu", "Arabic", "French", "Spanish", ...((existing?.languages ?? []).filter((language) => !["English", "Hindi", "Bengali", "Tamil", "Telugu", "Marathi", "Gujarati", "Punjabi", "Kannada", "Malayalam", "Urdu", "Arabic", "French", "Spanish"].includes(language)))].map((language) => (
+                  <ChipCheckbox key={language} name="languages" value={language} defaultChecked={existing?.languages.includes(language)} />
+                ))}
+              </div>
+            </div>
             <LightTextArea
               name="shortIntro"
               label="Short Introduction *"
@@ -1224,35 +1465,6 @@ function AdForm({
               defaultValue={existing?.pricingNotes}
               wrapperClass="sm:col-span-2"
             />
-          </FormSection>
-
-          <FormSection title="Contact">
-            <LightInput
-              name="contactPhone"
-              label="Phone Number"
-              type="tel"
-              defaultValue={existing?.contactPhone}
-            />
-            <LightInput
-              name="contactWhatsapp"
-              label="WhatsApp Number"
-              type="tel"
-              defaultValue={existing?.contactWhatsapp}
-            />
-            <LightInput
-              name="contactTelegram"
-              label="Telegram Username / Link"
-              defaultValue={existing?.contactTelegram}
-            />
-            <LightInput
-              name="contactEmail"
-              label="Public Contact Email"
-              type="email"
-              defaultValue={existing?.contactEmail}
-            />
-            <p className="text-xs leading-5 text-white/50 sm:col-span-2">
-              At least one contact method is required. Only entered contact details appear publicly.
-            </p>
           </FormSection>
 
           <FormSection title="Personal Details">
@@ -1389,100 +1601,223 @@ function AdForm({
             </div>
           </FormSection>
 
+          {formMessage ? <LightNotice>{formMessage}</LightNotice> : null}
+
           <div className="flex justify-end border-t border-[#d64f7b]/25 pt-6">
             <button
               type="button"
               onClick={() => goToStep(2)}
               className="rust-button flex min-h-12 items-center gap-2 px-7"
             >
-              Continue to photos <ChevronRight size={18} />
+              Continue to location & contact <ChevronRight size={18} />
             </button>
           </div>
         </div>
 
         <div data-wizard-step="2" className={step === 2 ? "space-y-8" : "hidden"}>
-          <FormSection title="Photos">
-            <label className="block rounded-2xl border border-dashed border-[#d64f7b]/65 bg-white/[0.035] p-8 text-center transition hover:bg-white/[0.06] sm:col-span-2">
-              <span className="text-3xl">📷</span>
-              <span className="mt-2 block font-bold text-[#f06a91]">
-                Click to upload or drag and drop
-              </span>
-              <span className="mt-1 block text-xs text-white/50">
-                PNG, JPG, WEBP — max 8 MB per photo; 1–8 images
-              </span>
-              <input
-                name="images"
-                type="file"
-                accept="image/jpeg,image/png,image/webp"
-                multiple
-                required={!existing?.media.length}
-                className="sr-only"
+          <FormSection title="Location">
+            <label>
+              <LightLabel>Country *</LightLabel>
+              <select
+                className={lightFieldClass}
+                value={countryId}
                 onChange={(event) => {
-                  const files = Array.from(event.target.files ?? []);
-                  if (files.length > 8) {
-                    event.target.value = "";
-                    setPhotoPreviews([]);
-                    setFormMessage("Maximum 8 photos upload kar sakte hain.");
-                    return;
-                  }
-                  if (files.some((file) => file.size > 8 * 1024 * 1024)) {
-                    event.target.value = "";
-                    setPhotoPreviews([]);
-                    setFormMessage("Each photo must be 8 MB or smaller.");
-                    return;
-                  }
-                  setFormMessage("");
-                  setPhotoPreviews(files.map((file) => URL.createObjectURL(file)));
+                  const nextCountry = event.target.value;
+                  const nextStates =
+                    countries.find((country) => country.id === nextCountry)?.states ?? [];
+                  const nextState = nextStates[0];
+                  setCountryId(nextCountry);
+                  setStateId(nextState?.id ?? "");
+                  setCityId(nextState?.cities[0]?.id ?? "");
+                  setAreaId("");
                 }}
-              />
+                required
+              >
+                <option value="">Select Country</option>
+                {countries.map((country) => (
+                  <option key={country.id} value={country.id}>
+                    {country.name}
+                  </option>
+                ))}
+              </select>
             </label>
-            {existing?.media.length || photoPreviews.length ? (
-              <div className="grid grid-cols-3 gap-3 sm:col-span-2 sm:grid-cols-5">
-                {existing?.media.map((item) => (
-                  <Image
-                    key={item.mediaId}
-                    src={item.media.secureUrl}
-                    alt={item.media.altText}
-                    width={150}
-                    height={180}
-                    className="aspect-[4/5] w-full rounded-xl object-cover"
-                  />
+            <label>
+              <LightLabel>State / Region *</LightLabel>
+              <select
+                className={lightFieldClass}
+                value={stateId}
+                onChange={(event) => {
+                  const nextStateId = event.target.value;
+                  const nextState = availableStates.find((state) => state.id === nextStateId);
+                  setStateId(nextStateId);
+                  setCityId(nextState?.cities[0]?.id ?? "");
+                  setAreaId("");
+                }}
+                required
+              >
+                <option value="">Select State / Region</option>
+                {availableStates.map((state) => (
+                  <option key={state.id} value={state.id}>
+                    {state.name}
+                  </option>
                 ))}
-                {photoPreviews.map((url) => (
-                  <Image
-                    key={url}
-                    src={url}
-                    alt="Selected advertisement preview"
-                    width={150}
-                    height={180}
-                    unoptimized
-                    className="aspect-[4/5] w-full rounded-xl object-cover"
-                  />
+              </select>
+            </label>
+            <label>
+              <LightLabel>City *</LightLabel>
+              <select
+                name="cityId"
+                className={lightFieldClass}
+                value={cityId}
+                onChange={(event) => { setCityId(event.target.value); setAreaId(""); }}
+                required
+              >
+                <option value="">Select City</option>
+                {cities.map((city) => (
+                  <option key={city.id} value={city.id}>
+                    {city.name}
+                  </option>
                 ))}
-              </div>
-            ) : null}
+              </select>
+            </label>
+            <label>
+              <LightLabel>Area</LightLabel>
+              <select name="areaId" className={lightFieldClass} value={areaId} onChange={(event) => setAreaId(event.target.value)}>
+                <option value="">All Areas</option>
+                {areas.map((area) => (
+                  <option key={area.id} value={area.id}>
+                    {area.name}
+                  </option>
+                ))}
+              </select>
+            </label>
           </FormSection>
 
-          <label className="flex gap-3 rounded-xl border border-[#d64f7b]/35 bg-white/[0.035] p-4 text-sm leading-6 text-white/65">
-            <input type="checkbox" required className="mt-1 size-4 accent-[#b64131]" />
+          <FormSection title="Contact">
+            <LightInput
+              name="contactPhone"
+              label="Phone Number"
+              type="tel"
+              defaultValue={existing?.contactPhone}
+            />
+            <LightInput
+              name="contactWhatsapp"
+              label="WhatsApp Number"
+              type="tel"
+              defaultValue={existing?.contactWhatsapp}
+            />
+            <LightInput
+              name="contactTelegram"
+              label="Telegram Username / Link"
+              defaultValue={existing?.contactTelegram}
+            />
+            <LightInput
+              name="contactEmail"
+              label="Public Contact Email"
+              type="email"
+              defaultValue={existing?.contactEmail}
+            />
+            <p className="text-xs leading-5 text-muted sm:col-span-2">
+              At least one contact method is required. Only entered contact details appear publicly.
+            </p>
+            <label className="sm:col-span-2">
+              <LightLabel>Contact Visibility *</LightLabel>
+              <select name="contactVisibility" className={lightFieldClass} defaultValue={existing?.contactVisibility ?? "PUBLIC"} required>
+                <option value="PUBLIC">Show entered contact details publicly</option>
+                <option value="HIDDEN">Hide contact details publicly</option>
+              </select>
+            </label>
+          </FormSection>
+
+          {formMessage ? <LightNotice>{formMessage}</LightNotice> : null}
+          <div className="flex flex-wrap justify-between gap-3 border-t border-[#d64f7b]/25 pt-6">
+            <button type="button" onClick={() => goToStep(1)} className={darkOutlineButtonClass}><ChevronLeft size={18} /> Back</button>
+            <button type="button" onClick={() => goToStep(3)} className="rust-button flex min-h-12 items-center gap-2 px-7">Continue to photos <ChevronRight size={18} /></button>
+          </div>
+        </div>
+
+        <div data-wizard-step="3" className={step === 3 ? "space-y-8" : "hidden"}>
+          <FormSection title="Photos & Videos">
+            <div className="sm:col-span-2">
+              <label onDragOver={(event) => event.preventDefault()} onDrop={(event) => { event.preventDefault(); addPhotos(Array.from(event.dataTransfer.files)); }}
+                className="advertiser-dropzone block cursor-pointer rounded-2xl border border-dashed p-8 text-center transition">
+                <Upload className="mx-auto" size={30} aria-hidden="true" />
+                <span className="mt-2 block font-bold text-brand">Click to upload or drag and drop photos</span>
+                <span className="mt-1 block text-xs text-muted">JPG, PNG or WebP; up to 5 MB each; 1 to 10 photos</span>
+                <input type="file" accept="image/jpeg,image/png,image/webp" multiple className="sr-only"
+                  onChange={(event) => { addPhotos(Array.from(event.target.files ?? [])); event.target.value = ""; }} />
+              </label>
+            </div>
+            {photoOrder.length > 0 && (
+              <div className="grid grid-cols-2 gap-3 sm:col-span-2 sm:grid-cols-3 xl:grid-cols-4">
+                {photoOrder.map((id, index) => {
+                  const saved = existingPhotos.find((item) => item.mediaId === id && !removedSavedPhotoIds.includes(id));
+                  const selected = selectedPhotos.find((item) => item.id === id);
+                  const url = saved?.media.secureUrl ? adMediaUrl(saved.media.secureUrl) : selected?.url;
+                  if (!url) return null;
+                  return <div key={id} className="rounded-xl border border-[var(--auth-border)] bg-[var(--auth-panel)] p-2">
+                    <AdPhoto src={url} alt={saved?.media.altText ?? "Photo preview"} width={180} height={225} className="aspect-[4/5] w-full rounded-lg object-cover" />
+                    <label className="mt-2 flex items-center gap-1 text-xs text-paper">
+                      <input type="radio" name="coverPhoto" checked={coverId === id} onChange={() => setCoverId(id)} className="accent-[var(--theme-red)]" /> Cover photo
+                    </label>
+                    <div className="mt-2 flex flex-wrap gap-1">
+                      <button type="button" disabled={index === 0} onClick={() => movePhoto(id, -1)} className="rounded border border-brand/35 px-2 py-1 text-xs disabled:opacity-40" aria-label="Move photo earlier">?</button>
+                      <button type="button" disabled={index === photoOrder.length - 1} onClick={() => movePhoto(id, 1)} className="rounded border border-brand/35 px-2 py-1 text-xs disabled:opacity-40" aria-label="Move photo later">?</button>
+                      {selected && <button type="button" onClick={() => setCropId(id)} className="rounded border border-brand/35 px-2 py-1 text-xs">Crop</button>}
+                      {selected && <button type="button" onClick={() => { URL.revokeObjectURL(selected.url); setSelectedPhotos((current) => current.filter((photo) => photo.id !== id)); setPhotoOrder((current) => current.filter((photoId) => photoId !== id)); if (coverId === id) setCoverId(photoOrder.find((photoId) => photoId !== id) ?? ""); }} className="rounded border border-brand/35 px-2 py-1 text-xs">Remove</button>}
+                      {saved && existing && <button type="button" disabled={removingPhotoId !== null || busy} onClick={async () => {
+                        setRemovingPhotoId(id);
+                        setFormMessage("");
+                        try {
+                          await api(`/advertiser/ads/${existing.id}/media/${id}`, { method: "DELETE" });
+                          setRemovedSavedPhotoIds((current) => [...current, id]);
+                          setPhotoOrder((current) => current.filter((photoId) => photoId !== id));
+                          if (coverId === id) setCoverId(photoOrder.find((photoId) => photoId !== id) ?? "");
+                        } catch (error) {
+                          setFormMessage(error instanceof Error ? error.message : "Photo remove nahi ho payi.");
+                        } finally {
+                          setRemovingPhotoId(null);
+                        }
+                      }} className="rounded border border-brand/35 px-2 py-1 text-xs disabled:opacity-40">{removingPhotoId === id ? "Removing…" : "Remove"}</button>}
+                    </div>
+                  </div>;
+                })}
+              </div>
+            )}
+            <div className="sm:col-span-2">
+              <LightLabel>Video (optional, MP4 or WebM, max 50 MB)</LightLabel>
+              {existingVideo && <p className="mt-2 text-xs text-muted">A video is already attached to this ad.</p>}
+              <input type="file" accept="video/mp4,video/webm" disabled={Boolean(existingVideo)} className={lightFieldClass}
+                onChange={(event) => {
+                  const file = event.target.files?.[0] ?? null;
+                  if (file && (file.size > 50 * 1024 * 1024 || !["video/mp4", "video/webm"].includes(file.type))) {
+                    setFormMessage("Select an MP4 or WebM video up to 50 MB."); event.target.value = ""; return;
+                  }
+                  if (videoPreview) URL.revokeObjectURL(videoPreview);
+                  setVideoFile(file);
+                  setVideoPreview(file ? URL.createObjectURL(file) : "");
+                }} />
+              {(videoPreview || existingVideo) && <video src={videoPreview || (existingVideo ? adMediaUrl(existingVideo.media.secureUrl) : "")} controls className="mt-3 max-h-64 w-full rounded-xl" />}
+            </div>
+            <p className="text-xs leading-5 text-muted sm:col-span-2">Photos are compressed and stored in Cloudflare R2. All media is subject to admin moderation.</p>
+          </FormSection>
+
+          <label className="advertiser-consent-box flex gap-3 rounded-xl border p-4 text-sm leading-6">
+            <input type="checkbox" name="mediaConsentConfirmed" required className="mt-1 size-4 accent-[#b64131]" />
             <span>
               I confirm I am an independent adult service provider, or I am authorized to post on
               their behalf. I agree to the Terms, Content Policy and Advertiser Guidelines and
-              confirm I own or license every image.
+              confirm I own or license every photo and video.
             </span>
           </label>
           {formMessage ? <LightNotice>{formMessage}</LightNotice> : null}
           <div className="flex flex-wrap justify-between gap-3 border-t border-[#d64f7b]/25 pt-6">
-            <button
-              type="button"
-              onClick={() => goToStep(1)}
-              className={darkOutlineButtonClass}
-            >
+            <button type="button" onClick={() => goToStep(2)} className={darkOutlineButtonClass}>
               <ChevronLeft size={18} /> Back
             </button>
             <button
               type="button"
-              onClick={() => goToStep(3)}
+              onClick={() => goToStep(4)}
               className="rust-button flex min-h-12 items-center gap-2 px-7"
             >
               Continue to payment <ChevronRight size={18} />
@@ -1490,15 +1825,15 @@ function AdForm({
           </div>
         </div>
 
-        <div data-wizard-step="3" className={step === 3 ? "space-y-8" : "hidden"}>
-          <section className="rounded-3xl border border-[#d64f7b]/65 bg-[#171318] p-5 text-white shadow-xl sm:p-7">
+        <div data-wizard-step="4" className={step === 4 ? "space-y-8" : "hidden"}>
+          <section className="rounded-3xl border border-brand/65 bg-surface p-5 text-paper shadow-xl sm:p-7">
             <div className="flex items-start gap-3">
-              <span className="grid size-11 shrink-0 place-items-center rounded-2xl bg-[#b64131]">
+              <span className="grid size-11 shrink-0 place-items-center rounded-2xl bg-brand">
                 <Crown size={22} />
               </span>
               <div>
                 <h3 className="font-display text-2xl font-bold">Choose promotion</h3>
-                <p className="mt-1 text-sm leading-6 text-white/65">
+                <p className="mt-1 text-sm leading-6 text-muted">
                   Every plan runs for 3 days with the daily promotion window from 6 PM to 3 PM.
                 </p>
               </div>
@@ -1516,11 +1851,7 @@ function AdForm({
                 return (
                   <label
                     key={plan.id}
-                    className={`cursor-pointer rounded-2xl border p-4 transition ${
-                      active
-                        ? "border-[#f06a91] bg-[#d64f7b]/20 shadow-[0_0_0_2px_rgba(240,106,145,0.16)]"
-                        : "border-[#d64f7b]/30 bg-white/[0.04] hover:border-[#d64f7b]/55"
-                    }`}
+                    className={`advertiser-plan-card cursor-pointer rounded-2xl border p-4 transition ${active ? "is-active" : ""}`}
                   >
                     <input
                       type="radio"
@@ -1532,24 +1863,24 @@ function AdForm({
                       className="sr-only"
                     />
                     <span className="flex items-center justify-between gap-3">
-                      <span className="grid size-9 place-items-center rounded-xl bg-white/10 text-[#f1b37b]">
+                      <span className="grid size-9 place-items-center rounded-xl bg-[var(--auth-subtle)] text-brand">
                         <Icon size={18} />
                       </span>
                       {active ? <Check size={18} className="text-emerald-400" /> : null}
                     </span>
                     <strong className="mt-4 block text-lg">{plan.name}</strong>
-                    <span className="mt-1 block text-2xl font-black text-[#f1b37b]">
+                    <span className="mt-1 block text-2xl font-black text-brand">
                       {plan.price}
                     </span>
-                    <span className="mt-2 block text-xs text-white/55">3 days · 6 PM–3 PM</span>
+                    <span className="mt-2 block text-xs text-muted">3 days · 6 PM–3 PM</span>
                   </label>
                 );
               })}
             </div>
           </section>
 
-          <section className="grid gap-5 rounded-3xl border border-[#d64f7b]/55 bg-[#171318]/95 p-5 shadow-[0_20px_55px_rgba(0,0,0,0.35)] sm:p-7 md:grid-cols-[260px_1fr]">
-            <div className="flex min-h-64 items-center justify-center rounded-2xl border border-dashed border-[#d64f7b]/55 bg-white/[0.035] p-4 text-center">
+          <section className="advertiser-payment-panel grid gap-5 rounded-3xl border p-5 shadow-lg sm:p-7 md:grid-cols-[260px_1fr]">
+            <div className="advertiser-dropzone flex min-h-64 items-center justify-center rounded-2xl border border-dashed p-4 text-center">
               {paymentQrUrl ? (
                 // QR URL is merchant-configured and may be hosted outside Next.js image domains.
                 // eslint-disable-next-line @next/next/no-img-element
@@ -1561,27 +1892,25 @@ function AdForm({
               ) : (
                 <div>
                   <QrCode className="mx-auto text-[#b64131]" size={82} strokeWidth={1.4} />
-                  <p className="mt-3 text-sm font-bold text-white">
-                    Merchant QR awaiting setup
-                  </p>
-                  <p className="mt-2 text-xs leading-5 text-white/50">
+                  <p className="mt-3 text-sm font-bold text-[color:var(--auth-text)]">Merchant QR awaiting setup</p>
+                  <p className="mt-2 text-xs leading-5 text-muted">
                     Admin must configure the real payment QR before accepting a payment.
                   </p>
                 </div>
               )}
             </div>
             <div>
-              <p className="text-xs font-bold uppercase tracking-[0.16em] text-[#f06a91]">
+              <p className="text-xs font-bold uppercase tracking-[0.16em] text-brand">
                 Step 3 · Pay and upload proof
               </p>
               <h3 className="mt-2 font-display text-2xl font-bold">
                 Pay {selectedPlan.toLowerCase()} plan
               </h3>
-              <p className="mt-2 text-sm leading-6 text-white/60">
+              <p className="mt-2 text-sm leading-6 text-muted">
                 Scan the QR, complete payment, then upload a clear screenshot. Admin verifies the
                 payment first and publishes the ad only after content approval.
               </p>
-              <div className="mt-4 rounded-xl border border-[#d64f7b]/30 bg-white/[0.035] p-4 text-sm text-white/75">
+              <div className="advertiser-info-box mt-4 rounded-xl border p-4 text-sm">
                 <p>
                   <strong>Account:</strong> {paymentAccountName}
                 </p>
@@ -1591,12 +1920,12 @@ function AdForm({
                   </p>
                 ) : null}
               </div>
-              <label className="mt-5 block cursor-pointer rounded-2xl border border-dashed border-[#d64f7b]/60 bg-white/[0.035] p-5 text-center transition hover:bg-white/[0.06]">
-                <Upload className="mx-auto text-[#f06a91]" size={28} />
-                <span className="mt-2 block font-bold text-[#f06a91]">
+              <label className="advertiser-dropzone mt-5 block cursor-pointer rounded-2xl border border-dashed p-5 text-center transition">
+                <Upload className="mx-auto text-brand" size={28} />
+                <span className="mt-2 block font-bold text-brand">
                   Upload payment screenshot *
                 </span>
-                <span className="mt-1 block text-xs text-white/50">
+                <span className="mt-1 block text-xs text-muted">
                   PNG, JPG or WEBP · max 8 MB
                 </span>
                 <input
@@ -1608,10 +1937,10 @@ function AdForm({
                   onChange={(event) => {
                     const file = event.target.files?.[0];
                     if (!file) return;
-                    if (file.size > 8 * 1024 * 1024) {
+                    if (file.size > 5 * 1024 * 1024) {
                       event.target.value = "";
                       setPaymentPreview(existing?.paymentProofUrl ?? "");
-                      setFormMessage("Payment screenshot must be 8 MB or smaller.");
+                      setFormMessage("Payment screenshot must be 5 MB or smaller.");
                       return;
                     }
                     setFormMessage("");
@@ -1645,11 +1974,7 @@ function AdForm({
           {formMessage ? <LightNotice>{formMessage}</LightNotice> : null}
           {message ? <LightNotice>{message}</LightNotice> : null}
           <div className="flex flex-wrap justify-between gap-3 border-t border-[#d64f7b]/25 pt-6">
-            <button
-              type="button"
-              onClick={() => goToStep(2)}
-              className={darkOutlineButtonClass}
-            >
+            <button type="button" onClick={() => goToStep(3)} className={darkOutlineButtonClass}>
               <ChevronLeft size={18} /> Back
             </button>
             <button disabled={busy} className="rust-button min-h-12 px-8 disabled:opacity-60">
@@ -1663,6 +1988,42 @@ function AdForm({
           </div>
         </div>
       </div>
+      <aside className="advertiser-steps-sidebar border-t border-[#d64f7b]/30 bg-surface p-4 lg:border-l lg:border-t-0 lg:p-5" aria-label="Post ad steps">
+        <div>
+          <p className="mb-4 text-xs font-bold uppercase tracking-widest text-brand">Your listing</p>
+          <ol className="grid gap-2 sm:grid-cols-2 lg:grid-cols-1">
+            {([
+              [1, "Basic Information"],
+              [2, "Location & Contact"],
+              [3, "Photos & Videos"],
+              [4, "Payment & Submit"],
+            ] as const).map(([number, label]) => (
+              <li key={number}>
+                <button type="button" onClick={() => goToStep(number, false)} aria-current={step === number ? "step" : undefined}
+                  className={`flex w-full items-center gap-3 rounded-xl border px-3 py-3 text-left text-sm font-semibold transition ${step === number ? "border-brand bg-brand/15 text-paper" : "border-[var(--theme-outline)] text-muted hover:border-brand/50 hover:text-paper"}`}>
+                  <span className={`grid size-7 shrink-0 place-items-center rounded-full text-xs font-bold ${step === number ? "bg-brand text-white" : "bg-black/20"}`}>
+                    {number}
+                  </span>
+                  {label}
+                </button>
+              </li>
+            ))}
+          </ol>
+          <p className="mt-5 text-xs leading-5 text-muted">Complete each section before submitting your ad for review.</p>
+        </div>
+      </aside>
+      {cropId && selectedPhotos.find((photo) => photo.id === cropId) && (
+        <PhotoCropEditor key={cropId} file={selectedPhotos.find((photo) => photo.id === cropId)!.file}
+          url={selectedPhotos.find((photo) => photo.id === cropId)!.url} onCancel={() => setCropId(null)}
+          onApply={(file) => {
+            const photo = selectedPhotos.find((item) => item.id === cropId);
+            if (!photo) return;
+            const url = URL.createObjectURL(file);
+            setSelectedPhotos((current) => current.map((item) => item.id === cropId ? { ...item, file, url } : item));
+            URL.revokeObjectURL(photo.url);
+            setCropId(null);
+          }} />
+      )}
     </form>
   );
 }
@@ -1670,7 +2031,7 @@ function AdForm({
 function FormSection({ title, children }: { title: string; children: React.ReactNode }) {
   return (
     <fieldset className="grid gap-5 border-t border-[#d64f7b]/25 pt-6 sm:grid-cols-2">
-      <legend className="mb-5 block w-full text-sm font-bold uppercase tracking-[0.08em] text-[#f06a91]">
+      <legend className="mb-5 block w-full text-sm font-bold uppercase tracking-[0.08em] text-brand">
         {title}
       </legend>
       {children}
@@ -1690,15 +2051,15 @@ function ChipCheckbox({
   defaultChecked?: boolean;
 }) {
   return (
-    <label className="cursor-pointer">
+    <label className="relative inline-flex cursor-pointer">
       <input
         type="checkbox"
         name={name}
         value={value}
         defaultChecked={defaultChecked}
-        className="peer sr-only"
+        className="peer absolute inset-0 size-full cursor-pointer opacity-0"
       />
-      <span className="inline-flex rounded-full border border-[#d64f7b]/40 bg-white/[0.035] px-4 py-2 text-sm text-white/70 transition peer-checked:border-[#f06a91] peer-checked:bg-[#d64f7b] peer-checked:text-white">
+      <span className="advertiser-choice-chip inline-flex rounded-full border px-4 py-2 text-sm transition">
         {label}
       </span>
     </label>
@@ -1751,11 +2112,11 @@ function formatCountdown(seconds: number) {
   return `${String(Math.floor(seconds / 60)).padStart(2, "0")}:${String(seconds % 60).padStart(2, "0")}`;
 }
 const darkOutlineButtonClass =
-  "inline-flex min-h-11 items-center justify-center gap-2 rounded-xl border border-[#d64f7b]/65 bg-white/[0.035] px-4 py-2.5 font-bold text-[#f4b0c4] transition hover:bg-white/[0.08]";
+  "inline-flex min-h-11 items-center justify-center gap-2 rounded-xl border border-[var(--auth-border)] bg-[var(--auth-panel)] px-4 py-2.5 font-bold text-[color:var(--auth-text)] transition hover:bg-[var(--auth-subtle)]";
 const lightFieldClass =
-  "min-h-12 w-full rounded-xl border border-[#d64f7b]/45 bg-[#201b22] px-4 text-[#fff7fa] outline-none [color-scheme:dark] placeholder:text-white/35 transition focus:border-[#f06a91] focus:ring-2 focus:ring-[#d64f7b]/20";
+  "advertiser-form-field min-h-12 w-full rounded-xl border px-4 outline-none transition focus:border-[var(--theme-red)] focus:ring-2 focus:ring-[var(--theme-red)]/20";
 function LightLabel({ children }: { children: React.ReactNode }) {
-  return <span className="mb-2 block text-sm font-bold text-[#f4dbe3]">{children}</span>;
+  return <span className="mb-2 block text-sm font-bold text-[color:var(--auth-text)]">{children}</span>;
 }
 function LightInput({
   label,
@@ -1789,7 +2150,7 @@ function LightNotice({ children }: { children: React.ReactNode }) {
   );
 }
 function LightTag({ children }: { children: React.ReactNode }) {
-  return <span className="rounded-full bg-stone-100 px-3 py-1 text-stone-700">{children}</span>;
+  return <span className="rounded-full bg-[var(--theme-active)] px-3 py-1 text-paper">{children}</span>;
 }
 function Panel({ children }: { children: React.ReactNode }) {
   return <div className="surface-border rounded-[24px] bg-surface p-6 sm:p-8">{children}</div>;

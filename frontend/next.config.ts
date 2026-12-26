@@ -12,15 +12,26 @@ const nextConfig: NextConfig = {
   compress: true,
   images: {
     formats: ["image/avif", "image/webp"],
-    localPatterns: [{ pathname: "/images/**" }],
+    localPatterns: [{ pathname: "/images/**" }, { pathname: "/login/**" }, { pathname: "/user-home-banner/**" }, { pathname: "/trending-preview/**" }, { pathname: "/popular-locations/**" }, { pathname: "/brand/ourly-*.png", search: "" }],
     dangerouslyAllowLocalIP: true,
     remotePatterns: [
+      { protocol: "https", hostname: "api.ourlybookings.com", pathname: "/api/v1/public/media/**" },
       { protocol: "https", hostname: "res.cloudinary.com" },
       { protocol: "https", hostname: "cdn.schloka.com" },
-      { protocol: "http", hostname: "localhost", port: "4000", pathname: "/uploads/**" },
+      { protocol: "http", hostname: "localhost", port: "4000", pathname: "/api/v1/public/media/**" },
     ],
   },
   turbopack: { root: turbopackRoot },
+  async redirects() {
+    return [
+      {
+        source: "/:path*",
+        has: [{ type: "host", value: "www.ourlybookings.com" }],
+        destination: "https://ourlybookings.com/:path*",
+        permanent: true,
+      },
+    ];
+  },
   async headers() {
     return [
       {
