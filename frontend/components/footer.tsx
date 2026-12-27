@@ -1,6 +1,7 @@
 import { ShieldCheck } from "lucide-react";
 import Link from "next/link";
 import { Logo } from "@/components/logo";
+import { siteConfig } from "@/lib/site";
 
 const columns = [
   {
@@ -37,6 +38,7 @@ const columns = [
       ["Profiles", "/profiles"],
       ["Locations", "/india"],
       ["Services", "/services"],
+      ["Admin Login", siteConfig.adminUrl],
     ],
   },
 ] as const;

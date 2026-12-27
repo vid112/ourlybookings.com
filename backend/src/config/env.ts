@@ -9,7 +9,7 @@ const envSchema = z.object({
   PORT: z.coerce.number().int().positive().default(4000),
   DATABASE_URL: z.string().regex(/^mongodb(?:\+srv)?:\/\//),
   FRONTEND_URL: z.url(),
-  ADMIN_URL: z.url(),
+  ADMIN_URL: z.url().transform((url) => new URL(url).origin),
   ADMIN_JWT_SECRET: z.string().min(32),
   ADMIN_REFRESH_SECRET: z.string().min(32),
   POST_AD_JWT_SECRET: z.string().min(32),
@@ -56,7 +56,13 @@ const envSchema = z.object({
 export type AppEnvironment = z.infer<typeof envSchema>;
 
 export function validateEnvironment(config: Record<string, unknown>): AppEnvironment {
-  const result = envSchema.safeParse({ ...config, DATABASE_URL: config.DATABASE_URL || config.MONGODB_URI });
+  const result = envSchema.safeParse({
+    ...config,
+    DATABASE_URL: config.DATABASE_URL || config.MONGODB_URI,
+    ADMIN_URL: config.ADMIN_URL ?? (config.NODE_ENV === "production"
+      ? "https://admin.ourlybookings.com"
+      : "http://localhost:3001"),
+  });
   if (!result.success) {
     throw new Error(`Invalid environment configuration: ${z.prettifyError(result.error)}`);
   }
