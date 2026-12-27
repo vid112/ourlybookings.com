@@ -3,6 +3,7 @@ import Link from "next/link";
 import { Breadcrumbs } from "@/components/breadcrumbs";
 import { ProfileListItem } from "@/components/profile-list-item";
 import { getDirectoryOptions, getDirectoryProfiles } from "@/lib/directory";
+import { siteConfig } from "@/lib/site";
 
 export const metadata: Metadata = {
   title: "Independent Profiles Worldwide",
@@ -108,15 +109,20 @@ export default async function ProfilesPage({ searchParams }: { searchParams: Pro
             Search
           </button>
         </form>
-        <div className="mt-10 flex items-center justify-between gap-4">
+        <div className="mt-10 flex flex-wrap items-center justify-between gap-4">
           <p className="text-sm text-muted">
             Showing {profiles.length} published {profiles.length === 1 ? "profile" : "profiles"}
           </p>
-          {hasFilters ? (
-            <Link href="/profiles" className="text-sm font-bold text-brand">
-              Clear filters
+          <div className="flex flex-wrap items-center gap-4">
+            {hasFilters ? (
+              <Link href="/profiles" className="text-sm font-bold text-brand">
+                Clear filters
+              </Link>
+            ) : null}
+            <Link href={siteConfig.adminUrl} className="text-sm font-bold text-brand">
+              Admin Login
             </Link>
-          ) : null}
+          </div>
         </div>
         {profiles.length ? (
           <section className="mt-8 space-y-4 sm:space-y-5">
@@ -126,7 +132,20 @@ export default async function ProfilesPage({ searchParams }: { searchParams: Pro
           </section>
         ) : (
           <div className="mt-8 rounded-[24px] border border-dashed border-white/15 p-10 text-center text-muted">
-            No published profiles match these filters yet.
+            {hasFilters ? (
+              <p>No published profiles match these filters yet.</p>
+            ) : (
+              <>
+                <p>No approved profiles have been published yet.</p>
+                <p className="mt-2">
+                  Submitted a listing? Check its review status in{" "}
+                  <Link href="/account?view=posts" className="font-semibold text-brand">
+                    My Posts
+                  </Link>
+                  .
+                </p>
+              </>
+            )}
           </div>
         )}
       </div>
