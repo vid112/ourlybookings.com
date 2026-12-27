@@ -7,6 +7,15 @@ import { AdPromoPhotos } from "@/components/ad-promo-photos";
 import { getDirectoryOptions } from "@/lib/directory";
 import { siteConfig } from "@/lib/site";
 
+const previewPortraits = [
+  "/trending-preview/portrait-1.png",
+  "/trending-preview/portrait-2.png",
+  "/trending-preview/portrait-3.png",
+  "/trending-preview/portrait-4.png",
+  "/images/profile-mumbai.png",
+  "/trending-preview/portrait-6.png",
+] as const;
+
 const topTenCities = [
   { label: "Mumbai Call Girls", stateSlug: "maharashtra", citySlug: "mumbai" },
   { label: "Delhi Call Girls", stateSlug: "delhi", citySlug: "new-delhi" },
@@ -151,10 +160,10 @@ export default async function HomePage() {
             Preview gallery. Live trending profiles will appear after approved listings and activity are available.
           </p>
           <div className="mt-7 grid grid-cols-2 gap-3 sm:gap-5 md:grid-cols-3 xl:grid-cols-6">
-            {Array.from({ length: 6 }, (_, index) => (
-              <figure key={index} className="relative aspect-[3/4] overflow-hidden rounded-2xl bg-surface shadow-sm">
+            {previewPortraits.map((portrait, index) => (
+              <figure key={portrait} className="relative aspect-[3/4] overflow-hidden rounded-2xl bg-surface shadow-sm">
                 <Image
-                  src={`/trending-preview/portrait-${index + 1}.png`}
+                  src={portrait}
                   alt={`Illustrative portrait ${index + 1}; not a live profile`}
                   fill
                   sizes="(min-width: 1280px) 16vw, (min-width: 768px) 33vw, 50vw"
@@ -249,7 +258,7 @@ export default async function HomePage() {
               >
                 <div className="relative aspect-[4/5] overflow-hidden">
                   <Image
-                    src={category.imageUrl || `/trending-preview/portrait-${(index % 6) + 1}.png`}
+                    src={category.imageUrl || (previewPortraits[index % previewPortraits.length] ?? previewPortraits[0])}
                     alt={category.imageUrl ? category.name : `Illustrative image for ${category.name}`}
                     fill
                     unoptimized={Boolean(category.imageUrl)}
