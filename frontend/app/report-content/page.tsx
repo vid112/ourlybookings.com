@@ -1,14 +1,19 @@
+import { pageMetadata } from "@/lib/page-seo";
 import type { Metadata } from "next";
 import { Breadcrumbs } from "@/components/breadcrumbs";
 import { SubmissionForm } from "@/components/submission-form";
 
-export const metadata: Metadata = {
+const defaultMetadata: Metadata = {
   title: "Report Content",
   description:
     "Report suspected non-consensual, unlawful, stolen or misleading content for urgent review.",
   alternates: { canonical: "/report-content" },
   robots: { index: true, follow: true },
 };
+
+export function generateMetadata() {
+  return pageMetadata("/report-content", defaultMetadata);
+}
 
 export default function ReportContentPage() {
   return (

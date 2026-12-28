@@ -8,6 +8,7 @@ export async function adminApi<T>(path: string): Promise<T | null> {
     const response = await fetch(`${apiUrl}${path}`, {
       headers: { cookie: cookieStore.toString() },
       cache: "no-store",
+      signal: AbortSignal.timeout(15000),
     });
     if (!response.ok) return null;
     return (await response.json()) as T;

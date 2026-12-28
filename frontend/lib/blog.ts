@@ -5,7 +5,7 @@ export type BlogPost = {
   slug: string;
   title: string;
   excerpt: string;
-  content: { body?: string } | string;
+  content: { body?: string; format?: string; imageUrl?: string; tags?: string[]; featured?: boolean } | string;
   authorName: string;
   publishedAt?: string;
   seo?: {

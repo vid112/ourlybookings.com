@@ -2,7 +2,8 @@
 
 import { Search } from "lucide-react";
 import { useRouter } from "next/navigation";
-import { useMemo, useState } from "react";
+import { useState } from "react";
+import { IndiaBrowseFields } from "./india-location-fields";
 
 type Country = {
   id: string;
@@ -25,28 +26,21 @@ export function HeroSearch({
   categories: readonly Category[];
 }) {
   const router = useRouter();
-  const [countrySlug, setCountrySlug] = useState("");
-  const [stateSlug, setStateSlug] = useState("");
-  const [citySlug, setCitySlug] = useState("");
   const [categorySlug, setCategorySlug] = useState("");
-  const selectedCountry = useMemo(
-    () => countries.find((country) => country.slug === countrySlug),
-    [countries, countrySlug],
-  );
-  const selectedState = selectedCountry?.states.find((state) => state.slug === stateSlug);
+  const states = countries.find((country) => country.slug === "india")?.states ?? [];
   return (
     <form
-      className="glass-surface grid gap-2 rounded-xl p-2 sm:grid-cols-2 sm:gap-3 sm:rounded-2xl sm:p-3 xl:grid-cols-[1fr_1fr_1fr_1fr_auto]"
+      className="glass-surface grid gap-2 rounded-xl p-2 sm:grid-cols-2 sm:gap-3 sm:rounded-2xl sm:p-3 xl:grid-cols-[1fr_1fr_1fr_auto]"
       onSubmit={(event) => {
         event.preventDefault();
         const query = new URLSearchParams();
         if (categorySlug) query.set("category", categorySlug);
-        if (countrySlug) query.set("country", countrySlug);
-        if (stateSlug) query.set("state", stateSlug);
-        if (citySlug) query.set("city", citySlug);
+        for (const [key, value] of new FormData(event.currentTarget)) {
+          if (typeof value === "string" && value) query.set(key, value);
+        }
         router.push(`/profiles?${query.toString()}`);
       }}
-      aria-label="Find profiles worldwide"
+      aria-label="Find profiles in India"
     >
       <select
         aria-label="Category"
@@ -61,54 +55,7 @@ export function HeroSearch({
           </option>
         ))}
       </select>
-      <select
-        aria-label="Country"
-        value={countrySlug}
-        onChange={(event) => {
-          setCountrySlug(event.target.value);
-          setStateSlug("");
-          setCitySlug("");
-        }}
-        className={heroField}
-      >
-        <option value="">All countries</option>
-        {countries.map((country) => (
-          <option key={country.id} value={country.slug}>
-            {country.name}
-          </option>
-        ))}
-      </select>
-      <select
-        aria-label="State or region"
-        value={stateSlug}
-        onChange={(event) => {
-          setStateSlug(event.target.value);
-          setCitySlug("");
-        }}
-        disabled={!selectedCountry}
-        className={heroField}
-      >
-        <option value="">All regions</option>
-        {selectedCountry?.states.map((state) => (
-          <option key={state.slug} value={state.slug}>
-            {state.name}
-          </option>
-        ))}
-      </select>
-      <select
-        aria-label="City"
-        value={citySlug}
-        onChange={(event) => setCitySlug(event.target.value)}
-        disabled={!selectedState}
-        className={heroField}
-      >
-        <option value="">All cities</option>
-        {selectedState?.cities.map((city) => (
-          <option key={city.slug} value={city.slug}>
-            {city.name}
-          </option>
-        ))}
-      </select>
+      <IndiaBrowseFields states={states} className={heroField} />
       <button
         type="submit"
         className="brand-gradient inline-flex min-h-10 items-center justify-center gap-2 rounded-lg px-4 text-xs font-bold text-white sm:min-h-12 sm:rounded-xl sm:px-6 sm:text-sm"

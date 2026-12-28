@@ -1,0 +1,11 @@
+packages:
+  - "."
+
+allowBuilds:
+  '@prisma/client': false
+  "@prisma/engines": true
+  "@scarf/scarf": false
+  argon2: true
+  esbuild: false
+  prisma: true
+  unrs-resolver: true

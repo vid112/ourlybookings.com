@@ -1,3 +1,4 @@
+import { pageMetadata } from "@/lib/page-seo";
 import type { Metadata } from "next";
 import Link from "next/link";
 import { notFound } from "next/navigation";
@@ -174,7 +175,7 @@ export function generateStaticParams() {
   return Object.keys(pages).map((contentSlug) => ({ contentSlug }));
 }
 
-export async function generateMetadata({ params }: ContentPageProps): Promise<Metadata> {
+async function defaultMetadata({ params }: ContentPageProps): Promise<Metadata> {
   const { contentSlug } = await params;
   const page = pages[contentSlug];
   if (!page) return {};
@@ -217,4 +218,9 @@ export default async function ContentPage({ params }: ContentPageProps) {
       </div>
     </div>
   );
+}
+
+export async function generateMetadata(props: ContentPageProps) {
+  const route = await props.params;
+  return pageMetadata(`/${route.contentSlug}`, await defaultMetadata(props));
 }

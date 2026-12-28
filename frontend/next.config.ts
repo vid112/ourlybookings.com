@@ -8,17 +8,24 @@ const workspaceRoot = path.resolve(projectRoot, "..");
 const turbopackRoot = existsSync(path.join(workspaceRoot, "pnpm-workspace.yaml")) ? workspaceRoot : projectRoot;
 
 const nextConfig: NextConfig = {
+  env: {
+    NEXT_PUBLIC_API_URL: process.env.NEXT_PUBLIC_API_URL ?? (
+      process.env.NODE_ENV === "production"
+        ? "https://api.ourlybookings.com/api/v1"
+        : "http://localhost:4000/api/v1"
+    ),
+  },
   poweredByHeader: false,
   compress: true,
   images: {
     formats: ["image/avif", "image/webp"],
-    localPatterns: [{ pathname: "/images/**" }],
+    localPatterns: [{ pathname: "/images/**" }, { pathname: "/login/**" }, { pathname: "/user-home-banner/**" }, { pathname: "/trending-preview/**" }, { pathname: "/popular-locations/**" }, { pathname: "/brand/ourly-*.png", search: "" }],
     dangerouslyAllowLocalIP: true,
     remotePatterns: [
       { protocol: "https", hostname: "api.ourlybookings.com", pathname: "/api/v1/public/media/**" },
       { protocol: "https", hostname: "res.cloudinary.com" },
       { protocol: "https", hostname: "cdn.schloka.com" },
-      { protocol: "http", hostname: "localhost", port: "4000", pathname: "/uploads/**" },
+      { protocol: "http", hostname: "localhost", port: "4000", pathname: "/api/v1/public/media/**" },
     ],
   },
   turbopack: { root: turbopackRoot },

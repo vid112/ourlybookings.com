@@ -1,12 +1,17 @@
+import { pageMetadata } from "@/lib/page-seo";
 import type { Metadata } from "next";
 import Image from "next/image";
 import { Breadcrumbs } from "@/components/breadcrumbs";
 
-export const metadata: Metadata = {
+const defaultMetadata: Metadata = {
   title: "Gallery",
   description: "Original, non-explicit demo imagery illustrating the consent-first media workflow.",
   alternates: { canonical: "/gallery" },
 };
+
+export function generateMetadata() {
+  return pageMetadata("/gallery", defaultMetadata);
+}
 const images = [
   { src: "/images/hero-lounge.png", alt: "Fictional adult model in a dark hotel lounge" },
   { src: "/images/profile-mumbai.png", alt: "Fictional adult demo portrait in a Mumbai lobby" },

@@ -1,6 +1,7 @@
-import { Globe2, ShieldCheck } from "lucide-react";
+import { ShieldCheck } from "lucide-react";
 import Link from "next/link";
 import { Logo } from "@/components/logo";
+import { siteConfig } from "@/lib/site";
 
 const columns = [
   {
@@ -37,37 +38,14 @@ const columns = [
       ["Profiles", "/profiles"],
       ["Locations", "/india"],
       ["Services", "/services"],
+      ["Admin Login", siteConfig.adminUrl],
     ],
   },
 ] as const;
 
 export function Footer() {
   return (
-    <footer className="border-t border-white/10 bg-[#030405]">
-      <section className="site-container -translate-y-8 rounded-[24px] border border-brand/55 bg-surface px-5 py-7 shadow-2xl shadow-black/50 sm:px-8">
-        <div className="grid items-center gap-6 lg:grid-cols-[auto_1fr_auto_auto]">
-          <div className="grid size-14 place-items-center rounded-2xl border border-brand/45 text-brand">
-            <Globe2 />
-          </div>
-          <div>
-            <h2 className="font-display text-2xl font-bold tracking-[-0.04em]">
-              Ready to reach the right audience?
-            </h2>
-            <p className="mt-2 text-muted">
-              Post a lawful adult advertisement and connect directly with people worldwide.
-            </p>
-          </div>
-          <div className="rounded-xl border border-white/15 bg-ink px-5 py-3 text-sm text-muted">
-            Global country and city coverage
-          </div>
-          <Link
-            href="/post-ad"
-            className="brand-gradient rounded-xl px-7 py-3.5 text-center font-bold text-white"
-          >
-            Post Your Ad
-          </Link>
-        </div>
-      </section>
+    <footer className="border-t border-white/10 bg-ink">
       <div className="site-container grid gap-12 pb-12 pt-5 lg:grid-cols-[1.4fr_3fr]">
         <div>
           <Logo />

@@ -1,11 +1,16 @@
+import { pageMetadata } from "@/lib/page-seo";
 import type { Metadata } from "next";
 import { Breadcrumbs } from "@/components/breadcrumbs";
-export const metadata: Metadata = {
+const defaultMetadata: Metadata = {
   title: "About",
   description:
     "Learn how Ourly Bookings is designed as a consent-first India adult classifieds platform.",
   alternates: { canonical: "/about" },
 };
+
+export function generateMetadata() {
+  return pageMetadata("/about", defaultMetadata);
+}
 export default function AboutPage() {
   return (
     <div className="section-space">

@@ -1,10 +1,15 @@
+import { pageMetadata } from "@/lib/page-seo";
+import { Suspense } from "react";
 import type { Metadata } from "next";
 import { AdvertiserPortal } from "@/components/advertiser-portal";
-import { AgeGate } from "@/components/age-gate";
-import { Breadcrumbs } from "@/components/breadcrumbs";
+import { AdvertiserWorkspace } from "@/components/advertiser-workspace";
+const defaultMetadata: Metadata = { title: "Dashboard", robots: { index: false, follow: false } };
 
-export const metadata: Metadata = { title: "Advertiser Dashboard", robots: { index: false, follow: false } };
-
-export default function AccountPage() {
-  return <><AgeGate /><div className="section-space"><div className="site-container"><Breadcrumbs items={[{ label: "Home", href: "/" }, { label: "Advertiser Dashboard" }]} /><h1 className="mb-8 text-4xl font-bold tracking-[-0.05em]">Advertiser dashboard</h1><AdvertiserPortal dashboard /></div></div></>;
+export function generateMetadata() {
+  return pageMetadata("/account", defaultMetadata);
+}
+export default function Page() {
+  return <Suspense fallback={<p className="p-6">Loading workspace...</p>}>
+    <AdvertiserWorkspace><AdvertiserPortal dashboard /></AdvertiserWorkspace>
+  </Suspense>;
 }

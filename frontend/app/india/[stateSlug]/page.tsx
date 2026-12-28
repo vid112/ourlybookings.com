@@ -1,22 +1,17 @@
+import { pageMetadata } from "@/lib/page-seo";
 import type { Metadata } from "next";
 import Link from "next/link";
 import { notFound } from "next/navigation";
 import { Breadcrumbs } from "@/components/breadcrumbs";
-import { getState, indiaStates } from "@/data/india";
 import { getDirectoryLocation, getDirectoryProfiles } from "@/lib/directory";
 import { ProfileCard } from "@/components/profile-card";
 
 type StatePageProps = { params: Promise<{ stateSlug: string }> };
 
-export function generateStaticParams() {
-  return indiaStates.map((state) => ({ stateSlug: state.slug }));
-}
-
-export async function generateMetadata({ params }: StatePageProps): Promise<Metadata> {
+async function defaultMetadata({ params }: StatePageProps): Promise<Metadata> {
   const { stateSlug } = await params;
   const apiState = await getDirectoryLocation(stateSlug);
-  const fallbackState = getState(stateSlug);
-  const state = apiState ?? fallbackState;
+  const state = apiState;
 
   if (!state) return {};
 
@@ -48,8 +43,7 @@ export default async function StatePage({ params }: StatePageProps) {
     getDirectoryLocation(stateSlug),
     getDirectoryProfiles({ state: stateSlug }),
   ]);
-  const fallbackState = getState(stateSlug);
-  const state = apiState ?? fallbackState;
+  const state = apiState;
 
   if (!state) notFound();
 
@@ -133,4 +127,9 @@ export default async function StatePage({ params }: StatePageProps) {
       </div>
     </div>
   );
+}
+
+export async function generateMetadata(props: StatePageProps) {
+  const route = await props.params;
+  return pageMetadata(`/india/${route.stateSlug}`, await defaultMetadata(props));
 }

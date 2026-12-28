@@ -1,20 +1,19 @@
+import { pageMetadata } from "@/lib/page-seo";
 import type { DirectoryProfileImage } from "@/lib/directory";
 import type { Metadata } from "next";
 import {
   BadgeCheck,
   ChevronDown,
   Languages,
-  Mail,
   MapPin,
   MessageCircle,
-  Phone,
-  Send,
   ShieldAlert,
 } from "lucide-react";
 import Image from "next/image";
 import Link from "next/link";
 import { notFound } from "next/navigation";
 import { Breadcrumbs } from "@/components/breadcrumbs";
+import { ProfileContactActions } from "@/components/profile-contact-actions";
 import { demoProfiles } from "@/data/india";
 import { getDirectoryProfile } from "@/lib/directory";
 
@@ -24,7 +23,7 @@ export function generateStaticParams() {
   return demoProfiles.map((profile) => ({ slug: profile.slug }));
 }
 
-export async function generateMetadata({ params }: ProfilePageProps): Promise<Metadata> {
+async function defaultMetadata({ params }: ProfilePageProps): Promise<Metadata> {
   const { slug } = await params;
   const profile = await getDirectoryProfile(slug);
   if (!profile) return {};
@@ -41,13 +40,6 @@ export default async function ProfilePage({ params }: ProfilePageProps) {
   const { slug } = await params;
   const profile = await getDirectoryProfile(slug);
   if (!profile) notFound();
-  const whatsappNumber = profile.contactWhatsapp?.replace(/\D/g, "");
-  const telegramUrl = profile.contactTelegram
-    ? profile.contactTelegram.startsWith("http")
-      ? profile.contactTelegram
-      : `https://t.me/${profile.contactTelegram.replace(/^@/, "")}`
-    : undefined;
-
   return (
     <div className="profile-page-shell py-4 sm:py-12 lg:py-20">
       <div className="site-container">
@@ -82,6 +74,9 @@ export default async function ProfilePage({ params }: ProfilePageProps) {
                 />
               </div>
             ))}
+            {profile.videoUrl && (
+              <video src={profile.videoUrl} controls preload="metadata" className="w-full rounded-2xl bg-black sm:col-span-2" aria-label={`${profile.name} video`} />
+            )}
           </div>
           <div className="profile-content-panel p-4 sm:p-8 lg:p-10 xl:p-12">
             <div className="inline-flex rounded-full border border-brand/40 bg-brand/10 px-3 py-1.5 text-xs font-bold text-brand">
@@ -198,54 +193,19 @@ export default async function ProfilePage({ params }: ProfilePageProps) {
                 ))}
               </div>
             ) : null}
-            <div className="mt-6 grid gap-3 sm:mt-9 sm:grid-cols-2">
-              {profile.contactPhone && !profile.isDemo ? (
-                <a
-                  href={`tel:${profile.contactPhone}`}
-                  className="brand-gradient inline-flex items-center justify-center gap-2 rounded-xl px-6 py-4 font-bold"
-                >
-                  <Phone size={19} /> Call
-                </a>
-              ) : null}
-              {whatsappNumber && !profile.isDemo ? (
-                <a
-                  href={`https://wa.me/${whatsappNumber}`}
-                  target="_blank"
-                  rel="noreferrer"
-                  className="inline-flex items-center justify-center gap-2 rounded-xl bg-emerald-600 px-6 py-4 font-bold"
-                >
-                  <MessageCircle size={19} /> WhatsApp
-                </a>
-              ) : null}
-              {telegramUrl && !profile.isDemo ? (
-                <a
-                  href={telegramUrl}
-                  target="_blank"
-                  rel="noreferrer"
-                  className="inline-flex items-center justify-center gap-2 rounded-xl bg-sky-600 px-6 py-4 font-bold"
-                >
-                  <Send size={19} /> Telegram
-                </a>
-              ) : null}
-              {profile.contactEmail && !profile.isDemo ? (
-                <a
-                  href={`mailto:${profile.contactEmail}`}
-                  className="inline-flex items-center justify-center gap-2 rounded-xl border border-white/15 px-6 py-4 font-bold"
-                >
-                  <Mail size={19} /> Email
-                </a>
-              ) : null}
+            <div className="mt-6 grid grid-cols-2 gap-2 sm:mt-9 sm:gap-3">
+              <ProfileContactActions profile={profile} />
               {profile.isDemo ? (
                 <Link
                   href="/contact"
-                  className="brand-gradient inline-flex items-center justify-center gap-2 rounded-xl px-7 py-4 font-bold"
+                  className="brand-gradient col-span-2 inline-flex items-center justify-center gap-2 rounded-xl px-4 py-3 font-bold sm:col-span-1 sm:px-7 sm:py-4"
                 >
                   <MessageCircle size={19} /> Send an enquiry
                 </Link>
               ) : null}
               <Link
                 href="/report-content"
-                className="inline-flex items-center justify-center gap-2 rounded-xl border border-white/15 px-6 py-4 font-bold text-muted hover:text-paper"
+                className="col-span-2 inline-flex min-h-11 items-center justify-center gap-2 rounded-xl border border-white/15 px-4 py-3 font-bold text-muted hover:text-paper sm:col-span-1 sm:px-6 sm:py-4"
               >
                 <ShieldAlert size={19} /> Report content
               </Link>
@@ -259,4 +219,9 @@ export default async function ProfilePage({ params }: ProfilePageProps) {
       </div>
     </div>
   );
+}
+
+export async function generateMetadata(props: ProfilePageProps) {
+  const route = await props.params;
+  return pageMetadata(`/profiles/${route.slug}`, await defaultMetadata(props));
 }

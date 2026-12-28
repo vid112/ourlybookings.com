@@ -1,23 +1,11 @@
 import type { Metadata } from "next";
-import { Manrope, Sora } from "next/font/google";
-import { Footer } from "@/components/footer";
+import { AgeGate } from "@/components/age-gate";
+import { RouteFooter } from "@/components/route-footer";
 import { Header } from "@/components/header";
 import { siteConfig } from "@/lib/site";
 import "./globals.css";
 
-const sora = Sora({
-  subsets: ["latin"],
-  variable: "--font-sora",
-  display: "swap",
-});
-
-const manrope = Manrope({
-  subsets: ["latin"],
-  variable: "--font-manrope",
-  display: "swap",
-});
-
-export const metadata: Metadata = {
+export const metadata: Metadata = { icons: { icon: "/brand/icon.png" },
   metadataBase: new URL(siteConfig.url),
   title: {
     default: "Ourly Bookings | Independent Profiles Worldwide",
@@ -46,26 +34,29 @@ export default function RootLayout({ children }: Readonly<{ children: React.Reac
   return (
     <html
       lang="en"
-      className={`${sora.variable} ${manrope.variable}`}
+      suppressHydrationWarning
       data-scroll-behavior="smooth"
     >
       <head>
+        <script dangerouslySetInnerHTML={{ __html: 'try{let t=localStorage.getItem("ourly-theme");document.documentElement.dataset.theme=t==="dark"||(t==="system"&&matchMedia("(prefers-color-scheme: dark)").matches)?"dark":"light"}catch{}' }} />
         <meta name="google-site-verification" content="0AJ6XMPHikSfGKHp01VGEOmnUlXznbUmtdXwKAFiXqE" />
       </head>
 
       <body>
-        <a
-          href="#main-content"
-          className="fixed left-3 top-3 z-[120] -translate-y-24 rounded-lg bg-paper px-4 py-2 font-bold text-ink focus:translate-y-0"
-        >
-          Skip to content
-        </a>
+        <AgeGate>
+          <a
+            href="#main-content"
+            className="fixed left-3 top-3 z-[120] -translate-y-24 rounded-lg bg-paper px-4 py-2 font-bold text-ink focus:translate-y-0"
+          >
+            Skip to content
+          </a>
 
-        <Header />
+          <Header />
 
-        <main id="main-content">{children}</main>
+          <main id="main-content" className="bg-ink">{children}</main>
 
-        <Footer />
+          <RouteFooter />
+        </AgeGate>
       </body>
     </html>
   );

@@ -4,10 +4,11 @@ import { adminApi } from "@/lib/api";
 
 const modules = [
   "profiles",
+  "campaigns",
+  "payments",
   "users",
   "categories",
   "blog",
-  "media",
   "locations",
   "seo",
   "leads",
@@ -17,31 +18,29 @@ const modules = [
 type ModuleName = (typeof modules)[number];
 
 const moduleCopy: Record<ModuleName, { title: string; description: string }> = {
+  campaigns: { title: "Ads & Campaigns", description: "Review promotion plans, approval and campaign status for submitted posts." },
+  payments: { title: "Payments", description: "Review submitted payment proofs and promotion payment status." },
   profiles: {
-    title: "Profiles",
+    title: "Posts",
     description: "Create, review, publish and archive profiles with verification safeguards.",
   },
   users: {
-    title: "Advertiser users",
+    title: "Users",
     description:
       "See every registered user, verification state, login activity and advertisement they own.",
   },
   categories: {
-    title: "Homepage categories",
+    title: "Categories",
     description:
       "Manage category names, descriptions and the images displayed on the public homepage.",
   },
   blog: {
-    title: "Blog & SEO",
-    description: "Create, edit and publish public guides with search metadata from one place.",
-  },
-  media: {
-    title: "Media library",
-    description: "Edit image metadata, review provenance and see every active profile usage.",
+    title: "Blogs",
+    description: "Create, edit, publish and manage website blogs from one place.",
   },
   locations: {
     title: "Locations",
-    description: "Manage the global country, region and city hierarchy and its publication state.",
+    description: "Manage Indian states, union territories, cities and user requests.",
   },
   seo: {
     title: "SEO centre",
@@ -52,7 +51,7 @@ const moduleCopy: Record<ModuleName, { title: string; description: string }> = {
     description: "Triage enquiries and safety reports without exposing them on the public site.",
   },
   analytics: {
-    title: "Analytics",
+    title: "Reports",
     description: "Review privacy-conscious events collected during the last 30 days.",
   },
   settings: {
@@ -62,12 +61,16 @@ const moduleCopy: Record<ModuleName, { title: string; description: string }> = {
 };
 
 async function loadData(module: ModuleName) {
-  if (module === "profiles") {
+  if (module === "profiles" || module === "campaigns" || module === "payments") {
     const [profiles, locations] = await Promise.all([
       adminApi("/admin/profiles"),
       adminApi("/admin/locations"),
     ]);
-    return { profiles, locations };
+    const items = profiles as { promotionPlan?: string; paymentProofUrl?: string; paymentStatus: string }[] | null;
+    const selected = module === "campaigns" ? items?.filter((item) => item.promotionPlan)
+      : module === "payments" ? items?.filter((item) => item.paymentProofUrl || item.paymentStatus === "PENDING" || item.paymentStatus === "VERIFIED")
+      : items;
+    return profiles === null ? null : { profiles: selected, locations };
   }
   if (module === "leads") {
     const [leads, reports] = await Promise.all([
@@ -76,11 +79,10 @@ async function loadData(module: ModuleName) {
     ]);
     return { leads, reports };
   }
-  const paths: Record<Exclude<ModuleName, "profiles" | "leads">, string> = {
+  const paths: Record<Exclude<ModuleName, "profiles" | "leads" | "campaigns" | "payments">, string> = {
     users: "/admin/users",
     categories: "/admin/categories",
     blog: "/admin/blog",
-    media: "/admin/media",
     locations: "/admin/locations",
     seo: "/admin/seo",
     analytics: "/admin/analytics/summary",
@@ -93,18 +95,19 @@ export function generateStaticParams() {
   return modules.map((module) => ({ module }));
 }
 
-export default async function ModulePage({ params }: { params: Promise<{ module: string }> }) {
+export default async function ModulePage({ params, searchParams }: { params: Promise<{ module: string }>; searchParams: Promise<{ view?: string; id?: string }> }) {
   const { module: requestedModule } = await params;
   if (!modules.includes(requestedModule as ModuleName)) notFound();
   const moduleName = requestedModule as ModuleName;
+  const query = await searchParams;
   const data = await loadData(moduleName);
   const copy = moduleCopy[moduleName];
+  const title = moduleName === "blog" ? query.view === "new" ? "New Blog" : query.view === "edit" ? "Edit Blog" : "Blogs" : copy.title;
   return (
     <>
       <div className="flex flex-wrap items-end justify-between gap-5">
         <div>
-          <p className="text-sm font-bold uppercase tracking-[0.16em] text-brand">Admin module</p>
-          <h1 className="mt-3 text-4xl font-bold tracking-[-0.05em]">{copy.title}</h1>
+          <h1 className="mt-3 text-4xl font-bold tracking-[-0.05em]">{title}</h1>
           <p className="mt-4 max-w-3xl text-lg leading-8 text-muted">{copy.description}</p>
         </div>
         <span
@@ -117,7 +120,7 @@ export default async function ModulePage({ params }: { params: Promise<{ module:
           {data === null ? "API unavailable" : "API connected"}
         </span>
       </div>
-      <AdminModule module={moduleName} initialData={data} />
+      <AdminModule module={moduleName === "campaigns" || moduleName === "payments" ? "profiles" : moduleName} initialData={data} blogView={query.view} blogId={query.id} />
     </>
   );
 }

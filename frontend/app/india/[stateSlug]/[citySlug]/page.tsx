@@ -1,31 +1,22 @@
+import { pageMetadata } from "@/lib/page-seo";
 import type { Metadata } from "next";
 import Link from "next/link";
 import Image from "next/image";
 import { notFound } from "next/navigation";
-import { Phone, MessageCircle, MapPin, ShieldCheck, Flame } from "lucide-react";
+import { Phone, MessageCircle, MapPin, ShieldCheck } from "lucide-react";
 import { Breadcrumbs } from "@/components/breadcrumbs";
-import { getCity, getCityProfiles, getState, indiaStates } from "@/data/india";
 import { getDirectoryLocation, getDirectoryProfiles } from "@/lib/directory";
 
 type CityPageProps = {
   params: Promise<{ stateSlug: string; citySlug: string }>;
+  searchParams: Promise<{ category?: string }>;
 };
 
-export function generateStaticParams() {
-  return indiaStates.flatMap((state) =>
-    state.cities.map((city) => ({
-      stateSlug: state.slug,
-      citySlug: city.slug,
-    }))
-  );
-}
-
-export async function generateMetadata({ params }: CityPageProps): Promise<Metadata> {
+async function defaultMetadata({ params }: CityPageProps): Promise<Metadata> {
   const { stateSlug, citySlug } = await params;
   const apiLocation = await getDirectoryLocation(stateSlug, citySlug);
-  const fallbackCity = getCity(stateSlug, citySlug);
-  const city = apiLocation?.city ?? fallbackCity;
-  const state = apiLocation?.state ?? getState(stateSlug);
+  const city = apiLocation?.cities.find((item) => item.slug === citySlug);
+  const state = apiLocation;
 
   if (!city || !state) return {};
 
@@ -48,21 +39,18 @@ export async function generateMetadata({ params }: CityPageProps): Promise<Metad
   };
 }
 
-export default async function CityPage({ params }: CityPageProps) {
-  const { stateSlug, citySlug } = await params;
+export default async function CityPage({ params, searchParams }: CityPageProps) {
+  const [{ stateSlug, citySlug }, { category }] = await Promise.all([params, searchParams]);
   const [apiLocation, apiProfiles] = await Promise.all([
     getDirectoryLocation(stateSlug, citySlug),
-    getDirectoryProfiles({ state: stateSlug, city: citySlug }),
+    getDirectoryProfiles({ state: stateSlug, city: citySlug, category }),
   ]);
-  const fallbackCity = getCity(stateSlug, citySlug);
-  const fallbackState = getState(stateSlug);
-  const city = apiLocation?.city ?? fallbackCity;
-  const state = apiLocation?.state ?? fallbackState;
+  const city = apiLocation?.cities.find((item) => item.slug === citySlug);
+  const state = apiLocation;
 
   if (!city || !state) notFound();
 
-  const fallbackProfiles = getCityProfiles(stateSlug, citySlug);
-  const profiles = apiProfiles.length > 0 ? apiProfiles : fallbackProfiles;
+  const profiles = apiProfiles;
 
   const jsonLd = {
     "@context": "https://schema.org",
@@ -90,7 +78,7 @@ export default async function CityPage({ params }: CityPageProps) {
   ];
 
   return (
-    <div className="min-h-screen bg-[#0d0f15] text-[#e0e0e0] pb-24">
+    <div className="min-h-screen bg-ink text-paper pb-24">
       <script
         type="application/ld+json"
         dangerouslySetInnerHTML={{ __html: JSON.stringify(jsonLd) }}
@@ -146,8 +134,8 @@ export default async function CityPage({ params }: CityPageProps) {
                 {/* Left: Compact Image Container */}
                 <div className="relative aspect-[4/3] w-full sm:w-64 sm:shrink-0 bg-black">
                   <Image
-                    src={profile.images?.[0]?.url || profile.avatarUrl || "/images/hero-lounge.png"}
-                    alt={profile.title || `${profile.name} - Call girl in ${city.name}`}
+                    src={profile.images?.[0]?.url || "/images/hero-lounge.png"}
+                    alt={profile.adTitle || `${profile.name} - Call girl in ${city.name}`}
                     fill
                     sizes="(max-width: 640px) 100vw, 260px"
                     className="object-cover"
@@ -162,19 +150,19 @@ export default async function CityPage({ params }: CityPageProps) {
                   <div>
                     <Link
                       href={`/profiles/${profile.slug || profile.id}`}
-                      className="font-display text-base font-bold uppercase tracking-tight text-[#ff3366] transition group-hover:underline sm:text-lg"
+                      className="font-display text-base font-bold uppercase tracking-tight text-brand transition group-hover:underline sm:text-lg"
                     >
-                      {profile.title || `FULL CASH PAYMENT NO ADVANCE CALL GIRL SERVICE ${city.name.toUpperCase()}`}
+                      {profile.adTitle || `FULL CASH PAYMENT NO ADVANCE CALL GIRL SERVICE ${city.name.toUpperCase()}`}
                     </Link>
 
                     <p className="mt-2 line-clamp-2 text-xs leading-relaxed text-muted">
-                      {profile.about ||
+                      {profile.shortBio ||
                         `VIP door-step outcall and incall service in ${city.name}. Genuine independent companion with no advance payment fraud. Available 24/7 across Civil Lines, Katra, and all nearby areas.`}
                     </p>
 
                     <div className="mt-3 flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-white/70">
-                      <span>👤 {profile.age || 24} Years</span>
-                      <span>📍 {city.name} / {profile.locality || "Civil Lines"}</span>
+                      <span>👤 {profile.age} Years</span>
+                      <span>📍 {city.name}</span>
                       <span>🇮🇳 Indian</span>
                     </div>
                   </div>
@@ -185,20 +173,20 @@ export default async function CityPage({ params }: CityPageProps) {
                       <ShieldCheck size={14} /> Zero Advance Payment
                     </span>
                     <div className="flex items-center gap-2">
-                      <a
-                        href={`https://wa.me/${(profile.whatsappNumber || profile.phone || "919999999999").replace(/[^0-9]/g, "")}?text=Hi%20I%20saw%20your%20listing%20for%20${city.name}%20on%20OurlyBookings`}
+                      {(profile.contactWhatsapp || profile.contactPhone) ? <a
+                        href={`https://wa.me/${(profile.contactWhatsapp || profile.contactPhone || "").replace(/[^0-9]/g, "")}?text=Hi%20I%20saw%20your%20listing%20for%20${city.name}%20on%20OurlyBookings`}
                         target="_blank"
                         rel="noopener noreferrer"
                         className="flex h-9 items-center gap-1.5 rounded-full bg-emerald-600 px-3.5 text-xs font-bold text-white transition hover:bg-emerald-500"
                       >
                         <MessageCircle size={15} /> WhatsApp
-                      </a>
-                      <a
-                        href={`tel:${profile.phone || "9999999999"}`}
+                      </a> : null}
+                      {profile.contactPhone ? <a
+                        href={`tel:${profile.contactPhone}`}
                         className="flex h-9 items-center gap-1.5 rounded-full bg-brand px-3.5 text-xs font-bold text-white transition hover:brightness-110"
                       >
                         <Phone size={15} /> Call
-                      </a>
+                      </a> : null}
                     </div>
                   </div>
                 </div>
@@ -206,7 +194,7 @@ export default async function CityPage({ params }: CityPageProps) {
             ))
           ) : (
             <div className="rounded-2xl border border-dashed border-white/15 p-10 text-center text-muted">
-              No approved ads in {city.name} right now. Click "Post Your Ad" to publish the first listing!
+              No approved ads in {city.name} right now. Click &ldquo;Post Your Ad&rdquo; to publish the first listing!
             </div>
           )}
         </div>
@@ -248,4 +236,9 @@ export default async function CityPage({ params }: CityPageProps) {
       </div>
     </div>
   );
+}
+
+export async function generateMetadata(props: CityPageProps) {
+  const route = await props.params;
+  return pageMetadata(`/india/${route.stateSlug}/${route.citySlug}`, await defaultMetadata(props));
 }

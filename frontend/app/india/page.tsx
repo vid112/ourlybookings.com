@@ -1,12 +1,13 @@
+import { pageMetadata } from "@/lib/page-seo";
 import type { Metadata } from "next";
 import Link from "next/link";
 import { Breadcrumbs } from "@/components/breadcrumbs";
-import { indiaStates } from "@/data/india";
+import { getDirectoryLocations } from "@/lib/directory";
 import { siteConfig } from "@/lib/site";
 
 const currentYear = new Date().getFullYear();
 
-export const metadata: Metadata = {
+const defaultMetadata: Metadata = {
   title: `Call Girls in India - Top Escort Services & Adult Classifieds Directory (${currentYear})`,
   description: `Browse 100% verified call girls, independent escorts, and adult companionship services across all states and cities in India. Direct WhatsApp and phone contact with genuine photos.`,
   keywords: [
@@ -28,6 +29,10 @@ export const metadata: Metadata = {
   },
 };
 
+export function generateMetadata() {
+  return pageMetadata("/india", defaultMetadata);
+}
+
 const topMetros = [
   { name: "Prayagraj (Allahabad)", stateSlug: "uttar-pradesh", citySlug: "prayagraj" },
   { name: "Noida", stateSlug: "uttar-pradesh", citySlug: "noida" },
@@ -47,7 +52,12 @@ const topMetros = [
   { name: "Patna", stateSlug: "bihar", citySlug: "patna" },
 ];
 
-export default function IndiaDirectoryPage() {
+export default async function IndiaDirectoryPage() {
+  const locations = await getDirectoryLocations();
+  const indiaStates = locations ?? [];
+  const metros = topMetros.filter((metro) => indiaStates.some((state) =>
+    state.slug === metro.stateSlug && state.cities.some((city) => city.slug === metro.citySlug)));
+
   const jsonLd = {
     "@context": "https://schema.org",
     "@type": "CollectionPage",
@@ -82,12 +92,12 @@ export default function IndiaDirectoryPage() {
             Call Girls & Escort Services in India ({currentYear})
           </h1>
           <p className="mt-3 max-w-3xl text-sm leading-relaxed text-muted sm:text-base">
-            India's most trusted classified directory for independent call girls, adult escorts, and private companionship. Select your city or state below to explore verified photo listings, real WhatsApp contacts, and zero-advance services.
+            India&apos;s most trusted classified directory for independent call girls, adult escorts, and private companionship. Select your city or state below to explore verified photo listings, real WhatsApp contacts, and zero-advance services.
           </p>
         </div>
 
         {/* Top High-Traffic Metros Hub (Oklute-Style Instant Access) */}
-        <section className="mt-8 rounded-2xl border border-brand/30 bg-brand/[0.04] p-5 sm:p-7">
+        {metros.length > 0 && <section className="mt-8 rounded-2xl border border-brand/30 bg-brand/[0.04] p-5 sm:p-7">
           <h2 className="font-display text-xl font-bold text-white sm:text-2xl">
             🔥 High-Demand Metro Directories
           </h2>
@@ -95,11 +105,11 @@ export default function IndiaDirectoryPage() {
             Direct high-intent links to verified independent companion profiles:
           </p>
           <div className="mt-5 grid grid-cols-2 gap-2.5 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-4">
-            {topMetros.map((metro) => (
+            {metros.map((metro) => (
               <Link
                 key={metro.citySlug}
                 href={`/india/${metro.stateSlug}/${metro.citySlug}`}
-                className="group flex flex-col justify-between rounded-xl border border-white/10 bg-black/40 p-3 transition hover:border-brand hover:bg-brand/10"
+                className="group flex flex-col justify-between rounded-xl border border-white/10 bg-surface p-3 transition hover:border-brand hover:bg-brand/10"
               >
                 <span className="text-xs font-semibold text-white group-hover:text-brand sm:text-sm">
                   Call Girls in {metro.name}
@@ -110,7 +120,7 @@ export default function IndiaDirectoryPage() {
               </Link>
             ))}
           </div>
-        </section>
+        </section>}
 
         {/* Complete State-by-State Directory Link Tree (Massive Internal Linking) */}
         <section className="mt-12">
@@ -129,6 +139,7 @@ export default function IndiaDirectoryPage() {
           </div>
 
           <div className="mt-8 space-y-10">
+            {!indiaStates.length && <p role="status" className="text-muted">{locations ? "No active locations." : "Locations are temporarily unavailable."}</p>}
             {indiaStates.map((state) => (
               <div
                 key={state.slug}
@@ -150,7 +161,7 @@ export default function IndiaDirectoryPage() {
                 </div>
 
                 <div className="mt-4 grid grid-cols-2 gap-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5">
-                  {state.cities.map((city) => (
+                  {state.cities.slice(0, 12).map((city) => (
                     <Link
                       key={city.slug}
                       href={`/india/${state.slug}/${city.slug}`}
@@ -168,25 +179,25 @@ export default function IndiaDirectoryPage() {
         {/* SEO Contextual Pillar Content (Signals to Google Algorithm) */}
         <section className="mt-16 rounded-2xl border border-white/10 bg-white/[0.02] p-6 text-muted sm:p-8">
           <h2 className="font-display text-xl font-bold text-white">
-            India's Leading Independent Escort & Call Girl Network
+            India&apos;s Leading Independent Escort & Call Girl Network
           </h2>
           <p className="mt-3 text-xs leading-relaxed sm:text-sm">
             Ourly Bookings provides an authentic directory designed to connect consenting adults directly with genuine companions across India. Whether you are traveling for business, searching for high-class hotel companions, or looking for relaxing out-call services, our platform prioritizes verified photo media, transparent reviews, and zero tolerance for scams.
           </p>
           <div className="mt-6 grid gap-4 text-xs sm:grid-cols-3 sm:text-sm">
-            <div className="rounded-xl border border-white/5 bg-black/20 p-4">
+            <div className="rounded-xl border border-white/5 bg-surface-2 p-4">
               <h3 className="font-bold text-white">100% Real Verification</h3>
               <p className="mt-1 text-muted">
                 Profiles undergo mandatory adult verification checks before publishing to filter out fake listings.
               </p>
             </div>
-            <div className="rounded-xl border border-white/5 bg-black/20 p-4">
+            <div className="rounded-xl border border-white/5 bg-surface-2 p-4">
               <h3 className="font-bold text-white">Zero Advance Scam Policy</h3>
               <p className="mt-1 text-muted">
                 Avoid paying advance card fees, hotel deposit bookings, or fake registration charges before direct face-to-face meet.
               </p>
             </div>
-            <div className="rounded-xl border border-white/5 bg-black/20 p-4">
+            <div className="rounded-xl border border-white/5 bg-surface-2 p-4">
               <h3 className="font-bold text-white">Direct Client Contact</h3>
               <p className="mt-1 text-muted">
                 No agents, brokers, or commission middlemen. Connect via direct WhatsApp or phone calls.

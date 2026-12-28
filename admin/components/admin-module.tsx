@@ -1,7 +1,11 @@
 "use client";
 
 import { useRouter } from "next/navigation";
+import Link from "next/link";
 import { FormEvent, useState, useTransition } from "react";
+import { ConfirmAction } from "./post-trash";
+import { BlogStudio } from "./blog-studio";
+import { ConfirmationModal } from "./confirmation-modal";
 
 const apiUrl = process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:4000/api/v1";
 
@@ -21,9 +25,11 @@ type City = {
   name: string;
   slug: string;
   isPublished: boolean;
-  _count: { profiles: number };
+  source?: string;
+  requestedAt?: string;
+  _count: { profiles: number; users: number };
 };
-type State = { id: string; name: string; slug: string; isPublished: boolean; cities: City[] };
+type State = { id: string; name: string; slug: string; type?: string; isPublished: boolean; cities: City[] };
 type Profile = {
   id: string;
   displayName: string;
@@ -46,7 +52,7 @@ type Profile = {
   owner?: { email: string; displayName: string };
   updatedAt: string;
   locations: { city: { name: string; state: { name: string } } }[];
-  media: { media: { secureUrl: string; altText: string } }[];
+  media: { media: { secureUrl: string; altText: string; resourceType: string } }[];
 };
 type Media = {
   id: string;
@@ -135,8 +141,21 @@ type BlogRow = {
   seo?: { seoTitle: string; metaDescription: string; focusKeyword?: string } | null;
 };
 
-async function request(path: string, method = "GET", body?: unknown) {
-  const response = await fetch(`${apiUrl}${path}`, {
+let sessionRefresh: Promise<boolean> | undefined;
+
+export async function adminFetch(path: string, options: RequestInit) {
+  const init = { ...options, credentials: "include" as const };
+  const response = await fetch(`${apiUrl}${path}`, init);
+  if (response.status !== 401) return response;
+  sessionRefresh ??= fetch(`${apiUrl}/auth/admin/refresh`, { method: "POST", credentials: "include" })
+    .then((result) => result.ok).finally(() => { sessionRefresh = undefined; });
+  if (await sessionRefresh) return fetch(`${apiUrl}${path}`, init);
+  window.location.assign("/login");
+  return response;
+}
+
+export async function request(path: string, method = "GET", body?: unknown) {
+  const response = await adminFetch(path, {
     method,
     credentials: "include",
     headers: body ? { "content-type": "application/json" } : undefined,
@@ -152,10 +171,10 @@ async function request(path: string, method = "GET", body?: unknown) {
 
 async function uploadCategoryImage(file: File, category: CategoryRow) {
   if (!file.type.startsWith("image/")) throw new Error("Please select an image file.");
-  if (file.size > 8 * 1024 * 1024) throw new Error("Image must be smaller than 8 MB.");
+  if (file.size > 5 * 1024 * 1024) throw new Error("Image must be smaller than 5 MB.");
   const form = new FormData();
   form.set("file", file);
-  const response = await fetch(`${apiUrl}/admin/categories/${category.id}/image`, {
+  const response = await adminFetch(`/admin/categories/${category.id}/image`, {
     method: "POST",
     credentials: "include",
     body: form,
@@ -210,6 +229,7 @@ function Empty({ children }: { children: React.ReactNode }) {
 }
 
 function ProfilesModule({ data }: { data: unknown }) {
+  const router = useRouter();
   const payload = (data ?? {}) as { profiles?: Profile[]; locations?: State[] };
   const profiles = payload.profiles ?? [];
   const states = payload.locations ?? [];
@@ -248,12 +268,13 @@ function ProfilesModule({ data }: { data: unknown }) {
               key={profile.id}
               className="flex flex-wrap items-center gap-4 rounded-[18px] border border-white/12 bg-surface p-4"
             >
-              {profile.media[0] ? (
+              {profile.media.find((item) => item.media.resourceType === "IMAGE") ? (
                 // Source URLs are stored as authorized provenance records by the importer.
                 // eslint-disable-next-line @next/next/no-img-element
                 <img
-                  src={profile.media[0].media.secureUrl}
-                  alt={profile.media[0].media.altText}
+                  src={profile.media.find((item) => item.media.resourceType === "IMAGE")!.media.secureUrl}
+                  loading="lazy"
+                  alt={profile.media.find((item) => item.media.resourceType === "IMAGE")!.media.altText}
                   className="h-20 w-16 rounded-xl object-cover"
                 />
               ) : (
@@ -271,6 +292,9 @@ function ProfilesModule({ data }: { data: unknown }) {
                 {profile.owner ? (
                   <p className="mt-1 text-xs text-muted">Advertiser: {profile.owner.email}</p>
                 ) : null}
+                {profile.media.filter((item) => item.media.resourceType === "VIDEO").map((item) => (
+                  <video key={item.media.secureUrl} src={item.media.secureUrl} controls preload="metadata" className="mt-3 max-h-52 w-full max-w-sm rounded-xl bg-black" aria-label={`${profile.displayName} video for moderation`} />
+                ))}
                 <div className="mt-2 flex flex-wrap gap-2 text-xs font-bold">
                   <span className="rounded-full bg-white/8 px-2.5 py-1">{profile.status}</span>
                   <span className="rounded-full bg-white/8 px-2.5 py-1">
@@ -287,8 +311,26 @@ function ProfilesModule({ data }: { data: unknown }) {
                     {profile.adminPriority}
                   </span>
                 </div>
+                <label className="mt-3 inline-flex cursor-pointer rounded-lg border border-white/15 px-3 py-2 text-sm text-brand">
+                  Replace profile image
+                  <input type="file" accept="image/jpeg,image/png,image/webp" disabled={pending} className="sr-only"
+                    onChange={(event) => {
+                      const file = event.target.files?.[0];
+                      event.target.value = "";
+                      if (!file) return;
+                      run(async () => {
+                        const body = new FormData();
+                        body.set("file", file);
+                        const response = await adminFetch(`/admin/profiles/${profile.id}/image`, { method: "POST", body });
+                        if (!response.ok) {
+                          const payload = await response.json().catch(() => null) as { message?: string } | null;
+                          throw new Error(payload?.message || "Profile image upload failed.");
+                        }
+                      }, "Profile image updated.");
+                    }} />
+                </label>
                 {profile.promotionPlan ? (
-                  <div className="mt-3 rounded-xl border border-white/10 bg-black/20 p-3 text-xs leading-5 text-muted">
+                  <div className="mt-3 rounded-xl border border-white/10 bg-surface-2 p-3 text-xs leading-5 text-muted">
                     <p>
                       <strong className="text-white">Promotion:</strong>{" "}
                       {profile.promotionDurationDays} days ·{" "}
@@ -437,33 +479,24 @@ function ProfilesModule({ data }: { data: unknown }) {
                   Rank
                 </button>
                 {profile.status !== "PUBLISHED" && !profile.promotionPlan ? (
-                  <button
-                    disabled={pending}
-                    onClick={() =>
-                      run(
-                        () => request(`/admin/profiles/${profile.id}/publish`, "POST"),
-                        "Profile published.",
-                      )
-                    }
-                    className="rounded-lg bg-brand px-3 py-2 text-sm font-bold disabled:opacity-50"
-                  >
-                    Publish
-                  </button>
+                  <ConfirmAction label="Publish" question={`Publish ${profile.displayName} on the public website?`}
+                    action={async () => {
+                      await request(`/admin/profiles/${profile.id}/publish`, "POST");
+                      router.refresh();
+                    }} />
                 ) : null}
+                <ConfirmAction label="Move to Trash" question={`Move ${profile.displayName} to Trash for 30 days?`}
+                  action={async () => {
+                    await request(`/admin/profiles/${profile.id}`, "DELETE");
+                    window.dispatchEvent(new Event("ourly-trash-change"));
+                    router.refresh();
+                  }} />
                 {profile.status !== "ARCHIVED" ? (
-                  <button
-                    disabled={pending}
-                    onClick={() =>
-                      run(
-                        () =>
-                          request(`/admin/profiles/${profile.id}`, "PATCH", { status: "ARCHIVED" }),
-                        "Profile archived.",
-                      )
-                    }
-                    className="rounded-lg border border-white/15 px-3 py-2 text-sm font-bold disabled:opacity-50"
-                  >
-                    Archive
-                  </button>
+                  <ConfirmAction label="Archive" question={`Remove ${profile.displayName} from public listings?`}
+                    action={async () => {
+                      await request(`/admin/profiles/${profile.id}`, "PATCH", { status: "ARCHIVED" });
+                      router.refresh();
+                    }} />
                 ) : null}
               </div>
             </article>
@@ -551,6 +584,7 @@ function ProfilesModule({ data }: { data: unknown }) {
 }
 
 function MediaCard({ media }: { media: Media }) {
+  const [confirmDelete, setConfirmDelete] = useState(false);
   const [altText, setAltText] = useState(media.altText);
   const [title, setTitle] = useState(media.title ?? "");
   const { pending, message, run } = useAction();
@@ -559,6 +593,7 @@ function MediaCard({ media }: { media: Media }) {
       {/* eslint-disable-next-line @next/next/no-img-element */}
       <img
         src={media.secureUrl}
+        loading="lazy"
         alt={media.altText}
         className="aspect-[4/3] w-full bg-surface-2 object-cover"
       />
@@ -591,6 +626,22 @@ function MediaCard({ media }: { media: Media }) {
         >
           Save metadata
         </button>
+        {media.folder === "banners" ? (
+          <button type="button" disabled={pending} className="mt-2 min-h-10 w-full rounded-lg border border-white/15 text-sm"
+            onClick={() => run(() => request("/admin/settings/home-banner", "PUT",
+              { value: { imageUrl: media.secureUrl }, isPublic: true }), "Homepage banner updated.")}>
+            Use as homepage banner
+          </button>
+        ) : null}
+        <button type="button" disabled={pending || media._count.profiles > 0}
+          className="mt-2 min-h-10 w-full rounded-lg border border-white/15 text-sm text-brand disabled:opacity-50"
+          onClick={() => setConfirmDelete(true)}>
+          Delete image
+        </button>
+        <ConfirmationModal open={confirmDelete} title="Delete image?"
+          message={`Are you sure you want to delete ${media.altText || media.title || "this image"}?`}
+          confirmLabel="Delete image" pending={pending} onCancel={() => setConfirmDelete(false)}
+          onConfirm={() => { setConfirmDelete(false); run(() => request(`/admin/media/${media.id}`, "DELETE"), "Image deleted."); }} />
         <Notice message={message} />
       </div>
     </article>
@@ -599,12 +650,49 @@ function MediaCard({ media }: { media: Media }) {
 
 function MediaModule({ data }: { data: unknown }) {
   const media = Array.isArray(data) ? (data as Media[]) : [];
+  const { pending, message, run } = useAction();
   return (
     <section className="mt-10">
       <div className="mb-5 flex items-end justify-between">
         <h2 className="text-xl font-bold">{media.length} media assets</h2>
         <p className="text-sm text-muted">Source and usage metadata are retained</p>
       </div>
+      <form className="mb-6 flex flex-wrap items-end gap-3 rounded-xl border border-white/10 bg-surface p-4"
+        onSubmit={(event) => {
+          event.preventDefault();
+          const form = new FormData(event.currentTarget);
+          const files = form.getAll("file").filter((file): file is File => file instanceof File && file.size > 0);
+          run(async () => {
+            for (const file of files) {
+              const body = new FormData();
+              body.set("file", file);
+              body.set("altText", String(form.get("altText")));
+              body.set("kind", String(form.get("kind")));
+              const response = await adminFetch("/admin/media/upload", { method: "POST", body });
+              if (!response.ok) {
+                const payload = await response.json().catch(() => null) as { message?: string } | null;
+                throw new Error(payload?.message || `Upload failed (${response.status})`);
+              }
+            }
+          }, "Images uploaded.");
+        }}>
+        <label className="grid gap-1 text-sm">Images
+          <input name="file" type="file" accept="image/jpeg,image/png,image/webp" multiple required />
+        </label>
+        <label className="grid gap-1 text-sm">Alt text
+          <input name="altText" className="rounded border border-white/10 bg-surface-2 p-2" required />
+        </label>
+        <label className="grid gap-1 text-sm">Use
+          <select name="kind" className="rounded border border-white/10 bg-surface-2 p-2">
+            <option value="image">Private admin media</option>
+            <option value="banner">Public banner</option>
+          </select>
+        </label>
+        <button className="rounded bg-brand px-4 py-2 text-white" disabled={pending}>
+          {pending ? "Uploading" : "Upload images"}
+        </button>
+        <p role="status" className="w-full text-sm text-muted">{message}</p>
+      </form>
       {media.length ? (
         <div className="grid gap-5 md:grid-cols-2 xl:grid-cols-3">
           {media.map((item) => (
@@ -621,103 +709,163 @@ function MediaModule({ data }: { data: unknown }) {
 }
 
 function LocationsModule({ data }: { data: unknown }) {
-  const states = Array.isArray(data) ? (data as State[]) : [];
+  const states = Array.isArray(data) ? data as State[] : [];
   const { pending, message, run } = useAction();
+  const [tab, setTab] = useState<"states" | "cities">("cities");
+  const [search, setSearch] = useState("");
+  const [stateFilter, setStateFilter] = useState("");
+  const [status, setStatus] = useState("all");
+  const [page, setPage] = useState(1);
+  const [editing, setEditing] = useState<City | null>(null);
+  const query = search.trim().toLocaleLowerCase();
+  const isCity = tab === "cities";
+  const cityCount = states.reduce((total, state) => total + state.cities.length, 0);
+  const rows = isCity
+    ? states.flatMap((state) => state.cities.map((city) => ({ state, city, name: city.name })))
+        .sort((left, right) => left.name.localeCompare(right.name) || left.state.name.localeCompare(right.state.name))
+    : states.map((state) => ({ state, city: null, name: state.name }));
+  const filtered = rows.filter(({ state, city, name }) => {
+    const active = state.isPublished && (city?.isPublished ?? true);
+    return (!isCity || !stateFilter || state.id === stateFilter)
+      && (!query || name.toLocaleLowerCase().includes(query) || state.name.toLocaleLowerCase().includes(query))
+      && (status === "all" || (status === "active" && active)
+        || (status === "inactive" && !active) || (status === "requested" && Boolean(city?.requestedAt)));
+  });
+  const perPage = 12;
+  const pages = Math.max(1, Math.ceil(filtered.length / perPage));
+  const current = Math.min(page, pages);
+  const start = (current - 1) * perPage;
+  const field = "min-h-11 w-full min-w-0 rounded-lg border border-[var(--theme-outline)] bg-surface px-3 text-sm";
+  const action = "inline-flex min-h-10 items-center rounded-lg border px-2.5 text-xs font-semibold sm:px-3 sm:text-sm disabled:opacity-50";
+
   function create(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const form = new FormData(event.currentTarget);
-    run(
-      () =>
-        request("/admin/locations/cities", "POST", {
-          stateId: form.get("stateId"),
-          name: form.get("name"),
-          isPublished: true,
-        }),
-      "City created.",
-    );
+    run(() => request("/admin/locations/cities", "POST", {
+      stateId: form.get("stateId"), name: form.get("name"), isPublished: true,
+    }), "City created.");
   }
-  const cityCount = states.reduce((total, state) => total + state.cities.length, 0);
+
   return (
-    <div className="mt-10 grid gap-8 xl:grid-cols-[minmax(0,1fr)_340px]">
-      <section>
-        <h2 className="mb-5 text-xl font-bold">
-          {states.length} states · {cityCount} cities
-        </h2>
-        <div className="space-y-3">
-          {states.map((state) => (
-            <details
-              key={state.id}
-              className="rounded-[18px] border border-white/12 bg-surface p-5"
-            >
-              <summary className="cursor-pointer list-none font-bold">
-                {state.name}{" "}
-                <span className="ml-2 text-sm font-normal text-muted">
-                  {state.cities.length} cities
-                </span>
-              </summary>
-              <div className="mt-5 grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
-                {state.cities.map((city) => (
-                  <div
-                    key={city.id}
-                    className="flex items-center justify-between gap-3 rounded-xl bg-surface-2 p-3"
-                  >
-                    <div>
-                      <p className="font-semibold">{city.name}</p>
-                      <p className="text-xs text-muted">{city._count.profiles} profiles</p>
-                    </div>
-                    <button
-                      disabled={pending}
-                      onClick={() =>
-                        run(
-                          () =>
-                            request(`/admin/locations/cities/${city.id}`, "PATCH", {
-                              isPublished: !city.isPublished,
-                            }),
-                          city.isPublished ? "City hidden." : "City published.",
-                        )
-                      }
-                      className={`h-3 w-3 rounded-full ${city.isPublished ? "bg-emerald-400" : "bg-slate-500"}`}
-                      aria-label={city.isPublished ? `Hide ${city.name}` : `Publish ${city.name}`}
-                    />
-                  </div>
-                ))}
-              </div>
-            </details>
+    <section className="mt-6 min-w-0 space-y-5 sm:mt-8">
+      <div className="flex flex-wrap items-end justify-between gap-3 border-b border-[var(--theme-outline)]">
+        <div className="flex gap-1" aria-label="Location view">
+          {(["states", "cities"] as const).map((view) => (
+            <button key={view} type="button" aria-pressed={tab === view}
+              className={`min-h-12 border-b-2 px-4 text-sm font-bold capitalize sm:px-6 sm:text-base ${tab === view ? "border-brand text-brand" : "border-transparent text-muted"}`}
+              onClick={() => { setTab(view); setSearch(""); setStatus("all"); setPage(1); setEditing(null); }}>
+              {view === "states" ? "States" : "Cities"}
+            </button>
           ))}
         </div>
-      </section>
-      <aside className="h-fit rounded-[20px] border border-white/12 bg-surface p-5">
-        <h2 className="text-xl font-bold">Add city</h2>
-        <form onSubmit={create} className="mt-5 space-y-3">
-          <select
-            required
-            name="stateId"
-            className="min-h-11 w-full rounded-xl border border-white/12 bg-surface-2 px-3"
-          >
-            <option value="">Choose state</option>
-            {states.map((state) => (
-              <option key={state.id} value={state.id}>
-                {state.name}
-              </option>
-            ))}
+        <span className="pb-3 text-xs text-muted sm:text-sm">{states.length} regions ? {cityCount.toLocaleString()} cities</span>
+      </div>
+
+      <div className={`grid gap-3 ${isCity ? "sm:grid-cols-[minmax(0,1.35fr)_minmax(0,1fr)_minmax(0,1fr)]" : "sm:grid-cols-[minmax(0,1.35fr)_minmax(0,1fr)]"}`}>
+        <input type="search" aria-label={isCity ? "Search cities" : "Search states"} placeholder={isCity ? "Search cities or states" : "Search states and territories"}
+          value={search} onChange={(event) => { setSearch(event.target.value); setPage(1); }} className={field} />
+        {isCity && (
+          <select aria-label="Filter by state" value={stateFilter} onChange={(event) => { setStateFilter(event.target.value); setPage(1); }} className={field}>
+            <option value="">All states</option>
+            {states.map((state) => <option key={state.id} value={state.id}>{state.name}</option>)}
           </select>
-          <input
-            required
-            minLength={2}
-            name="name"
-            placeholder="City name"
-            className="min-h-11 w-full rounded-xl border border-white/12 bg-surface-2 px-3"
-          />
-          <button
-            disabled={pending}
-            className="min-h-11 w-full rounded-xl bg-brand font-bold disabled:opacity-50"
-          >
-            Add and publish
-          </button>
+        )}
+        <select aria-label="Filter by status" value={status} onChange={(event) => { setStatus(event.target.value); setPage(1); }} className={field}>
+          <option value="all">All statuses</option><option value="active">Active</option><option value="inactive">Inactive</option>
+          {isCity && <option value="requested">Pending requests</option>}
+        </select>
+      </div>
+
+      <div aria-live="polite"><Notice message={message} /></div>
+      <div className="overflow-hidden rounded-xl border border-[var(--theme-outline)] bg-surface">
+        <table className="w-full text-left text-xs sm:text-sm" style={{ minWidth: 0 }}>
+          <thead>
+            <tr><th scope="col">{isCity ? "City" : "State / territory"}</th>
+              {isCity && <th scope="col" className="hidden sm:table-cell">State</th>}
+              <th scope="col">Status</th><th scope="col">Action</th></tr>
+          </thead>
+          <tbody>
+            {filtered.slice(start, start + perPage).map(({ state, city, name }) => {
+              const active = state.isPublished && (city?.isPublished ?? true);
+              const enabled = city?.isPublished ?? state.isPublished;
+              const badge = city?.requestedAt ? "Pending" : active ? "Active" : "Inactive";
+              const colors = badge === "Pending" ? "bg-amber-100 text-amber-950" : active ? "bg-emerald-100 text-emerald-950" : "bg-slate-200 text-slate-800";
+              const count = city?._count ?? state.cities.reduce((sum, item) => ({
+                profiles: sum.profiles + item._count.profiles, users: sum.users + (item._count.users ?? 0),
+              }), { profiles: 0, users: 0 });
+              return (
+                <tr key={city?.id ?? state.id}>
+                  <td className="break-words">
+                    <p className="font-semibold">{name}</p>
+                    {city && <p className="text-xs text-muted sm:hidden">{state.name}</p>}
+                    {!city && <p className="text-xs text-muted">{state.type} ? {state.cities.length} cities</p>}
+                    <p className="mt-0.5 text-xs text-muted">{count.profiles} posts ? {count.users ?? 0} users</p>
+                  </td>
+                  {city && <td className="hidden text-muted sm:table-cell">{state.name}</td>}
+                  <td>
+                    <span className={`inline-flex rounded-md px-2 py-1 font-semibold ${colors}`}>{badge}</span>
+                    {city && enabled && !state.isPublished && <p className="mt-1 text-xs text-muted">State inactive</p>}
+                  </td>
+                  <td>
+                    <div className="flex flex-wrap gap-2">
+                      <button type="button" disabled={pending}
+                        className={`${action} ${enabled ? "border-[var(--theme-outline)]" : "border-brand/60 text-brand"}`}
+                        onClick={() => run(() => request(city ? `/admin/locations/cities/${city.id}` : `/admin/locations/states/${state.id}`, "PATCH", {
+                          isPublished: !enabled,
+                        }), city?.requestedAt ? "City approved." : enabled ? "Location deactivated." : "Location activated.")}>
+                        {city?.requestedAt ? "Approve" : enabled ? "Deactivate" : "Activate"}
+                      </button>
+                      {city?.source === "CUSTOM" && <button type="button" className={`${action} border-[var(--theme-outline)]`} onClick={() => setEditing(city)}>Edit</button>}
+                    </div>
+                  </td>
+                </tr>
+              );
+            })}
+            {!filtered.length && <tr><td colSpan={isCity ? 4 : 3} className="text-center text-muted">No matching {tab}.</td></tr>}
+          </tbody>
+        </table>
+      </div>
+
+      <div className="flex flex-wrap items-center justify-between gap-3 text-sm">
+        <p className="text-muted">{filtered.length ? `Showing ${start + 1}?${Math.min(start + perPage, filtered.length)} of ${filtered.length.toLocaleString()} ${tab}` : `0 ${tab}`}</p>
+        {pages > 1 && (
+          <nav aria-label="Locations pagination" className="flex items-center gap-2">
+            <button type="button" className={`${action} border-[var(--theme-outline)]`} disabled={current === 1} onClick={() => setPage(current - 1)}>Previous</button>
+            <span className="whitespace-nowrap text-muted">{current} / {pages}</span>
+            <button type="button" className={`${action} border-[var(--theme-outline)]`} disabled={current === pages} onClick={() => setPage(current + 1)}>Next</button>
+          </nav>
+        )}
+      </div>
+
+      {editing && (
+        <form key={editing.id} className="space-y-3 rounded-xl border border-[var(--theme-outline)] bg-surface p-4" onSubmit={(event) => {
+          event.preventDefault();
+          const name = new FormData(event.currentTarget).get("name");
+          run(() => request(`/admin/locations/cities/${editing.id}`, "PATCH", { name }), "City updated.");
+        }}>
+          <h2 className="font-bold">Edit city</h2>
+          <input name="name" aria-label="City name" required minLength={2} maxLength={100} defaultValue={editing.name} className={field} />
+          <div className="flex gap-2">
+            <button disabled={pending} className={`${action} border-brand text-brand`}>Save city</button>
+            <button type="button" className={`${action} border-[var(--theme-outline)]`} onClick={() => setEditing(null)}>Close</button>
+          </div>
         </form>
-        <Notice message={message} />
-      </aside>
-    </div>
+      )}
+
+      {isCity && (
+        <details className="rounded-xl border border-[var(--theme-outline)] bg-surface p-4">
+          <summary className="cursor-pointer font-bold">Add city</summary>
+          <form onSubmit={create} className="mt-4 grid gap-3 sm:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_auto]">
+            <select required name="stateId" aria-label="Choose state" className={field}>
+              <option value="">Choose state</option>
+              {states.map((state) => <option key={state.id} value={state.id}>{state.name}</option>)}
+            </select>
+            <input required minLength={2} maxLength={100} name="name" aria-label="New city name" placeholder="City name" className={field} />
+            <button disabled={pending} className="min-h-11 rounded-lg bg-brand px-4 font-bold text-white disabled:opacity-50">Add and publish</button>
+          </form>
+        </details>
+      )}
+    </section>
   );
 }
 
@@ -725,6 +873,7 @@ function SeoModule({ data }: { data: unknown }) {
   const seo = (data ?? { metadata: [], missingAlt: [], redirects: [] }) as SeoData;
   return (
     <div className="mt-10 space-y-8">
+      <Link href="/pages" className="inline-flex min-h-11 items-center rounded-lg bg-brand px-4 font-semibold text-white">Manage page SEO</Link>
       <div className="grid gap-4 sm:grid-cols-3">
         <Metric label="Metadata records" value={seo.metadata.length} />
         <Metric label="Missing alt text" value={seo.missingAlt.length} />
@@ -922,88 +1071,57 @@ function SettingsModule({ data }: { data: unknown }) {
 
 function UsersModule({ data }: { data: unknown }) {
   const users = Array.isArray(data) ? (data as AdvertiserUser[]) : [];
-  return (
-    <section className="mt-10">
-      <div className="mb-5 flex items-center justify-between gap-3">
-        <h2 className="text-xl font-bold">{users.length} registered users</h2>
-        <span className="text-sm text-muted">
-          Account and advert ownership is stored permanently
-        </span>
+  const [search, setSearch] = useState("");
+  const [status, setStatus] = useState("");
+  const [page, setPage] = useState(1);
+  const filtered = users.filter((user) =>
+    (!status || user.accountStatus === status) &&
+    [user.displayName, user.email, user.mobile || ""].join(" ").toLowerCase().includes(search.toLowerCase()));
+  const rows = filtered.slice((page - 1) * 10, page * 10);
+  const stats = [
+    ["Registered users", users.length],
+    ["Email verified", users.filter((user) => user.emailVerifiedAt).length],
+    ["Pending verification", users.filter((user) => !user.emailVerifiedAt).length],
+    ["Blocked users", users.filter((user) => user.accountStatus === "BLOCKED").length],
+  ] as const;
+  return <section className="mt-6">
+    <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
+      {stats.map(([label, value]) => <article key={label} className="rounded-xl border border-white/10 bg-surface p-5">
+        <p className="text-sm text-muted">{label}</p><p className="mt-2 text-3xl font-bold">{value}</p>
+      </article>)}
+    </div>
+    <div className="my-5 flex flex-wrap gap-3 rounded-xl border border-white/10 bg-surface p-4">
+      <input aria-label="Search users" value={search} placeholder="Search by name, email or phone"
+        onChange={(event) => { setSearch(event.target.value); setPage(1); }}
+        className="min-h-11 min-w-0 flex-1 rounded-lg border border-white/10 bg-surface-2 px-3" />
+      <select aria-label="Account status" value={status} onChange={(event) => { setStatus(event.target.value); setPage(1); }}
+        className="rounded-lg border border-white/10 bg-surface-2 px-3">
+        <option value="">All statuses</option><option value="ACTIVE">Active</option>
+        <option value="UNVERIFIED">Unverified</option><option value="BLOCKED">Blocked</option>
+      </select>
+    </div>
+    <div className="overflow-x-auto rounded-xl border border-white/10 bg-surface">
+      <table className="w-full text-left text-sm"><thead><tr>
+        <th>User</th><th>Email</th><th>Roles</th><th>Status</th><th>Verification</th><th>Registered</th><th>Posts</th><th>Last login</th>
+      </tr></thead><tbody>
+        {rows.map((user) => <tr key={user.id}>
+          <td><strong>{user.displayName}</strong><p className="text-xs text-muted">{user.mobile}</p></td>
+          <td>{user.email}</td><td>{user.roles.map(({ role }) => role.name).join(", ")}</td>
+          <td>{user.accountStatus}</td><td>{user.emailVerifiedAt ? "Email verified" : "Pending"}</td>
+          <td>{new Date(user.createdAt).toLocaleDateString()}</td><td>{user.profiles.length}</td>
+          <td>{user.lastLoginAt ? new Date(user.lastLoginAt).toLocaleString() : "Never"}</td>
+        </tr>)}
+      </tbody></table>
+      {!rows.length ? <p className="p-6 text-center text-muted">No matching users.</p> : null}
+    </div>
+    <div className="mt-4 flex items-center justify-between gap-3 text-sm">
+      <p>{filtered.length} matching users</p><div className="flex items-center gap-3">
+        <button disabled={page === 1} onClick={() => setPage(page - 1)} className="rounded border border-white/15 px-3 py-2 disabled:opacity-40">Previous</button>
+        <span>Page {page}</span>
+        <button disabled={page * 10 >= filtered.length} onClick={() => setPage(page + 1)} className="rounded border border-white/15 px-3 py-2 disabled:opacity-40">Next</button>
       </div>
-      <div className="space-y-4">
-        {users.map((user) => (
-          <article key={user.id} className="rounded-[18px] border border-white/12 bg-surface p-5">
-            <div className="flex flex-wrap justify-between gap-4">
-              <div>
-                <h3 className="text-lg font-bold">{user.displayName}</h3>
-                <p className="mt-1 text-sm text-muted">
-                  {user.email}
-                  {user.mobile ? ` · ${user.mobile}` : ""}
-                </p>
-              </div>
-              <div className="flex flex-wrap gap-2 text-xs font-bold">
-                <span className="rounded-full bg-white/8 px-3 py-1">{user.accountStatus}</span>
-                <span className="rounded-full bg-white/8 px-3 py-1">
-                  Email: {user.emailVerifiedAt ? "VERIFIED" : "PENDING"}
-                </span>
-                <span className="rounded-full bg-white/8 px-3 py-1">
-                  Mobile: {user.mobileVerifiedAt ? "VERIFIED" : "PENDING"}
-                </span>
-              </div>
-            </div>
-            <div className="mt-4 grid gap-3 text-sm sm:grid-cols-4">
-              <p>
-                <span className="text-muted">Joined</span>
-                <br />
-                {new Date(user.createdAt).toLocaleString()}
-              </p>
-              <p>
-                <span className="text-muted">Last login</span>
-                <br />
-                {user.lastLoginAt ? new Date(user.lastLoginAt).toLocaleString() : "Never"}
-              </p>
-              <p>
-                <span className="text-muted">Roles</span>
-                <br />
-                {user.roles.map((item) => item.role.name).join(", ")}
-              </p>
-              <p>
-                <span className="text-muted">Advertisements</span>
-                <br />
-                {user.profiles.length}
-              </p>
-            </div>
-            {user.profiles.length ? (
-              <div className="mt-4 overflow-x-auto">
-                <table className="w-full text-left text-sm">
-                  <thead className="text-muted">
-                    <tr>
-                      <th className="py-2">Advert</th>
-                      <th>Status</th>
-                      <th>Moderation</th>
-                      <th>Payment</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {user.profiles.map((profile) => (
-                      <tr key={profile.id} className="border-t border-white/10">
-                        <td className="py-3 font-semibold">{profile.displayName}</td>
-                        <td>{profile.status}</td>
-                        <td>{profile.moderationStatus}</td>
-                        <td>{profile.paymentStatus}</td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-            ) : (
-              <p className="mt-4 text-sm text-muted">No advertisements posted yet.</p>
-            )}
-          </article>
-        ))}
-      </div>
-    </section>
-  );
+    </div>
+  </section>;
 }
 
 function CategoryEditor({ category }: { category: CategoryRow }) {
@@ -1158,12 +1276,12 @@ function BlogEditor({ post }: { post: BlogRow }) {
   );
 }
 
-function BlogModule({ data }: { data: unknown }) {
+function BlogModule({ data, view, selectedId }: { data: unknown; view?: string; selectedId?: string }) {
   const posts = Array.isArray(data) ? (data as BlogRow[]) : [];
-  return <section className="mt-10 space-y-6"><BlogEditor post={emptyBlog} />{posts.map((post) => <BlogEditor key={post.id} post={post} />)}</section>;
+  return <BlogStudio key={`${view ?? "all"}:${selectedId ?? ""}`} posts={posts} view={view} selectedId={selectedId} />;
 }
 
-export function AdminModule({ module, initialData }: { module: ModuleName; initialData: unknown }) {
+export function AdminModule({ module, initialData, blogView, blogId }: { module: ModuleName; initialData: unknown; blogView?: string; blogId?: string }) {
   if (initialData === null)
     return (
       <Empty>
@@ -1174,7 +1292,7 @@ export function AdminModule({ module, initialData }: { module: ModuleName; initi
   if (module === "profiles") return <ProfilesModule data={initialData} />;
   if (module === "users") return <UsersModule data={initialData} />;
   if (module === "categories") return <CategoriesModule data={initialData} />;
-  if (module === "blog") return <BlogModule data={initialData} />;
+  if (module === "blog") return <BlogModule data={initialData} view={blogView} selectedId={blogId} />;
   if (module === "media") return <MediaModule data={initialData} />;
   if (module === "locations") return <LocationsModule data={initialData} />;
   if (module === "seo") return <SeoModule data={initialData} />;
