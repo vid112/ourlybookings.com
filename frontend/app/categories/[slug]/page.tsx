@@ -1,10 +1,11 @@
+import { pageMetadata } from "@/lib/page-seo";
 import type { Metadata } from "next";
 import Link from "next/link";
 import { notFound } from "next/navigation";
 import { Breadcrumbs } from "@/components/breadcrumbs";
 import { getCategoryLocations } from "@/lib/directory";
 
-export async function generateMetadata({
+async function defaultMetadata({
   params,
 }: {
   params: Promise<{ slug: string }>;
@@ -104,3 +105,8 @@ export default async function CategoryPage({ params }: { params: Promise<{ slug:
 }
 
 export const dynamic = "force-dynamic";
+
+export async function generateMetadata(props: { params: Promise<{ slug: string }> }) {
+  const route = await props.params;
+  return pageMetadata(`/categories/${route.slug}`, await defaultMetadata(props));
+}

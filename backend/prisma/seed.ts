@@ -123,12 +123,13 @@ async function main() {
   for (const location of getIndiaLocations()) {
     const state = await prisma.state.upsert({
       where: { countryId_slug: { countryId: india.id, slug: location.slug } },
-      update: { name: location.name, type: location.type, isPublished: true },
+      update: { type: location.type, code: location.code },
       create: {
         countryId: india.id,
         name: location.name,
         slug: location.slug,
         type: location.type,
+        code: location.code,
         isPublished: true,
       },
     });
@@ -144,12 +145,9 @@ async function main() {
         slug: city.slug,
         latitude: city.latitude,
         longitude: city.longitude,
+        source: "CATALOG",
         isPublished: true,
       })),
-    });
-    await prisma.city.updateMany({
-      where: { stateId: state.id, slug: { in: location.cities.map((city) => city.slug) } },
-      data: { isPublished: true },
     });
   }
 

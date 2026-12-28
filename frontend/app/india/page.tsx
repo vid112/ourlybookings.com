@@ -1,12 +1,13 @@
+import { pageMetadata } from "@/lib/page-seo";
 import type { Metadata } from "next";
 import Link from "next/link";
 import { Breadcrumbs } from "@/components/breadcrumbs";
-import { indiaStates } from "@/data/india";
+import { getDirectoryLocations } from "@/lib/directory";
 import { siteConfig } from "@/lib/site";
 
 const currentYear = new Date().getFullYear();
 
-export const metadata: Metadata = {
+const defaultMetadata: Metadata = {
   title: `Call Girls in India - Top Escort Services & Adult Classifieds Directory (${currentYear})`,
   description: `Browse 100% verified call girls, independent escorts, and adult companionship services across all states and cities in India. Direct WhatsApp and phone contact with genuine photos.`,
   keywords: [
@@ -28,6 +29,10 @@ export const metadata: Metadata = {
   },
 };
 
+export function generateMetadata() {
+  return pageMetadata("/india", defaultMetadata);
+}
+
 const topMetros = [
   { name: "Prayagraj (Allahabad)", stateSlug: "uttar-pradesh", citySlug: "prayagraj" },
   { name: "Noida", stateSlug: "uttar-pradesh", citySlug: "noida" },
@@ -47,7 +52,12 @@ const topMetros = [
   { name: "Patna", stateSlug: "bihar", citySlug: "patna" },
 ];
 
-export default function IndiaDirectoryPage() {
+export default async function IndiaDirectoryPage() {
+  const locations = await getDirectoryLocations();
+  const indiaStates = locations ?? [];
+  const metros = topMetros.filter((metro) => indiaStates.some((state) =>
+    state.slug === metro.stateSlug && state.cities.some((city) => city.slug === metro.citySlug)));
+
   const jsonLd = {
     "@context": "https://schema.org",
     "@type": "CollectionPage",
@@ -87,7 +97,7 @@ export default function IndiaDirectoryPage() {
         </div>
 
         {/* Top High-Traffic Metros Hub (Oklute-Style Instant Access) */}
-        <section className="mt-8 rounded-2xl border border-brand/30 bg-brand/[0.04] p-5 sm:p-7">
+        {metros.length > 0 && <section className="mt-8 rounded-2xl border border-brand/30 bg-brand/[0.04] p-5 sm:p-7">
           <h2 className="font-display text-xl font-bold text-white sm:text-2xl">
             🔥 High-Demand Metro Directories
           </h2>
@@ -95,7 +105,7 @@ export default function IndiaDirectoryPage() {
             Direct high-intent links to verified independent companion profiles:
           </p>
           <div className="mt-5 grid grid-cols-2 gap-2.5 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-4">
-            {topMetros.map((metro) => (
+            {metros.map((metro) => (
               <Link
                 key={metro.citySlug}
                 href={`/india/${metro.stateSlug}/${metro.citySlug}`}
@@ -110,7 +120,7 @@ export default function IndiaDirectoryPage() {
               </Link>
             ))}
           </div>
-        </section>
+        </section>}
 
         {/* Complete State-by-State Directory Link Tree (Massive Internal Linking) */}
         <section className="mt-12">
@@ -129,6 +139,7 @@ export default function IndiaDirectoryPage() {
           </div>
 
           <div className="mt-8 space-y-10">
+            {!indiaStates.length && <p role="status" className="text-muted">{locations ? "No active locations." : "Locations are temporarily unavailable."}</p>}
             {indiaStates.map((state) => (
               <div
                 key={state.slug}
@@ -150,7 +161,7 @@ export default function IndiaDirectoryPage() {
                 </div>
 
                 <div className="mt-4 grid grid-cols-2 gap-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5">
-                  {state.cities.map((city) => (
+                  {state.cities.slice(0, 12).map((city) => (
                     <Link
                       key={city.slug}
                       href={`/india/${state.slug}/${city.slug}`}

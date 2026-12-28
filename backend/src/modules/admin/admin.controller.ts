@@ -1,13 +1,17 @@
+import { listPostTrash, movePostToTrash, restorePost } from "../../prisma/post-trash";
 import {
   BadRequestException,
   Body,
   Controller,
+  ConflictException,
+  NotFoundException,
   Delete,
   Get,
   Param,
   Patch,
   Post,
   Put,
+  Query,
   Req,
   UploadedFile,
   UseGuards,
@@ -17,6 +21,9 @@ import { FileInterceptor } from "@nestjs/platform-express";
 import { ApiCookieAuth, ApiTags } from "@nestjs/swagger";
 import { Prisma } from "@prisma/client";
 import { EntityType } from "@prisma/client";
+import { cityName, indiaLocation } from "../locations/location-catalog";
+import { listWebsitePages, lockedPage, websitePageExists, websitePath, websiteSeoSelect } from "../seo/website-pages";
+import { WebsiteSeoDto } from "../seo/website-seo.dto";
 import { PrismaService } from "../../prisma/prisma.service";
 import { MediaService } from "../media/media.service";
 import { AdminAuthGuard } from "../auth/auth.guard";
@@ -26,16 +33,19 @@ import type { AuthenticatedRequest } from "../auth/auth.types";
 import {
   CreateCityDto,
   UpdateCityDto,
+  UpdateLocationStateDto,
   UpdateLeadDto,
   UpdateMediaDto,
   UpdateReportDto,
   UpdateSeoDto,
   UpdateSettingDto,
+  CreateCategoryDto,
   UpdateCategoryDto,
   UpsertBlogPostDto,
   ModerateProfileDto,
   RankProfileDto,
   VerifyPaymentDto,
+  SendPostNotificationDto,
 } from "./dto/admin.dto";
 import { CreateProfileDto, UpdateProfileDto } from "./dto/profile.dto";
 import { cleanBlogHtml } from "./blog-html";
@@ -121,6 +131,7 @@ export class AdminController {
   @Get("categories")
   categories() {
     return this.prisma.category.findMany({
+      where: { OR: [{ deletedAt: null }, { deletedAt: { isSet: false } }] },
       orderBy: { sortOrder: "asc" },
       select: {
         id: true,
@@ -128,18 +139,68 @@ export class AdminController {
         slug: true,
         description: true,
         icon: true,
+        parentId: true,
         imageUrl: true,
         sortOrder: true,
         isPublished: true,
+        _count: { select: { profiles: true } },
         createdAt: true,
         updatedAt: true,
       },
     });
   }
 
+  @Post("categories")
+  async createCategory(@Body() dto: CreateCategoryDto) {
+    if (dto.parentId) {
+      const parent = await this.prisma.category.findFirst({
+        where: {
+          id: dto.parentId,
+          AND: [
+            { OR: [{ parentId: null }, { parentId: { isSet: false } }] },
+            { OR: [{ deletedAt: null }, { deletedAt: { isSet: false } }] },
+          ],
+        },
+        select: { id: true },
+      });
+      if (!parent) throw new BadRequestException("Select an existing parent category");
+    }
+    try {
+      return await this.prisma.category.create({ data: { ...dto, description: "" } });
+    } catch (error) {
+      if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === "P2002")
+        throw new ConflictException("A category with this slug already exists");
+      throw error;
+    }
+  }
+
   @Patch("categories/:id")
-  updateCategory(@Param("id") id: string, @Body() dto: UpdateCategoryDto) {
-    return this.prisma.category.update({ where: { id }, data: dto });
+  async updateCategory(@Param("id") id: string, @Body() dto: UpdateCategoryDto) {
+    try {
+      return await this.prisma.category.update({ where: { id, OR: [{ deletedAt: null }, { deletedAt: { isSet: false } }] }, data: dto });
+    } catch (error) {
+      if (error instanceof Prisma.PrismaClientKnownRequestError) {
+        if (error.code === "P2002") throw new ConflictException("A category with this slug already exists");
+        if (error.code === "P2025") throw new NotFoundException("Category was not found");
+      }
+      throw error;
+    }
+  }
+
+  @Delete("categories/:id")
+  async deleteCategory(@Param("id") id: string) {
+    await this.prisma.$transaction(async (tx) => {
+      const result = await tx.category.updateMany({
+        where: { id, OR: [{ deletedAt: null }, { deletedAt: { isSet: false } }] },
+        data: { deletedAt: new Date(), isPublished: false },
+      });
+      if (!result.count) throw new NotFoundException("Category was not found");
+      await tx.category.updateMany({
+        where: { parentId: id, OR: [{ deletedAt: null }, { deletedAt: { isSet: false } }] },
+        data: { deletedAt: new Date(), isPublished: false },
+      });
+    });
+    return { deleted: true };
   }
 
   @Post("categories/:id/image")
@@ -329,8 +390,8 @@ export class AdminController {
       if (profile.promotionPlan && profile.paymentStatus !== "PAID") {
         throw new BadRequestException("Verify the promotion payment before approval");
       }
-      const promotionStartsAt = profile.promotionPlan ? promotionStart() : null;
-      const promotionEndsAt = promotionStartsAt ? promotionEnd(promotionStartsAt) : null;
+      const promotionStartsAt = profile.promotionPlan ? (profile.promotionStartsAt ?? promotionStart()) : null;
+      const promotionEndsAt = promotionStartsAt ? (profile.promotionEndsAt ?? promotionEnd(promotionStartsAt)) : null;
       await this.prisma.$transaction([
         this.prisma.verificationRecord.upsert({
           where: { profileId: id },
@@ -405,19 +466,52 @@ export class AdminController {
     if (!profile.promotionPlan || !profile.paymentProofUrl) {
       throw new BadRequestException("Payment plan and proof are required");
     }
-    return this.prisma.profile.update({
-      where: { id },
+    return this.prisma.$transaction(async (tx) => {
+      const updated = await tx.profile.update({
+        where: { id, updatedAt: profile.updatedAt },
+        data: {
+          paymentStatus: dto.status,
+          paymentVerifiedAt: dto.status === "PAID" ? new Date() : null,
+          paymentVerifiedById: dto.status === "PAID" ? request.user.id : null,
+          moderationMessage:
+            dto.message ??
+            (dto.status === "PAID"
+              ? "Payment verified. Advertisement is ready for content approval."
+              : "Payment proof could not be verified. Upload a valid screenshot."),
+        },
+      });
+      if (profile.ownerId && profile.paymentStatus !== dto.status) {
+        await tx.notification.create({
+          data: {
+            audience: "advertiser:" + profile.ownerId,
+            title: dto.status === "PAID" ? "Payment verified" : "Payment needs attention",
+            message: updated.moderationMessage ?? "Your payment status changed.",
+            href: "/account?view=posts",
+          },
+        });
+      }
+      return updated;
+    });
+  }
+
+  @Post("profiles/:id/notifications")
+  async sendPostNotification(@Param("id") id: string, @Body() dto: SendPostNotificationDto) {
+    const profile = await this.prisma.profile.findFirst({
+      where: { id, OR: [{ deletedAt: null }, { deletedAt: { isSet: false } }] },
+      select: { ownerId: true },
+    });
+    if (!profile?.ownerId) throw new NotFoundException("Post owner was not found");
+    const message = dto.message.trim();
+    if (!message) throw new BadRequestException("Enter a notification message");
+    await this.prisma.notification.create({
       data: {
-        paymentStatus: dto.status,
-        paymentVerifiedAt: dto.status === "PAID" ? new Date() : null,
-        paymentVerifiedById: dto.status === "PAID" ? request.user.id : null,
-        moderationMessage:
-          dto.message ??
-          (dto.status === "PAID"
-            ? "Payment verified. Advertisement is ready for content approval."
-            : "Payment proof could not be verified. Upload a valid screenshot."),
+        audience: "advertiser:" + profile.ownerId,
+        title: "Message about your post",
+        message,
+        href: "/account?view=posts",
       },
     });
+    return { sent: true };
   }
 
   @Patch("profiles/:id/rank")
@@ -426,12 +520,18 @@ export class AdminController {
   }
 
   @Delete("profiles/:id")
-  async deleteProfile(@Param("id") id: string) {
-    await this.prisma.profile.update({
-      where: { id },
-      data: { deletedAt: new Date(), status: "ARCHIVED", publishedAt: null },
-    });
-    return { deleted: true };
+  deleteProfile(@Param("id") id: string) {
+    return movePostToTrash(this.prisma, id);
+  }
+
+  @Get("posts/trash")
+  postTrash() {
+    return listPostTrash(this.prisma);
+  }
+
+  @Post("posts/trash/:id/restore")
+  restoreTrashedPost(@Param("id") id: string) {
+    return restorePost(this.prisma, id);
   }
 
   @Get("media")
@@ -461,36 +561,129 @@ export class AdminController {
   }
 
   @Get("locations")
-  locations() {
-    return this.prisma.state.findMany({
-      orderBy: { name: "asc" },
-      include: {
-        country: { select: { name: true, code: true } },
-        cities: {
-          orderBy: { name: "asc" },
-          include: { _count: { select: { profiles: true } } },
+  @Roles("Super Admin", "Admin")
+  async locations() {
+    const [states, posts, users] = await Promise.all([
+      this.prisma.state.findMany({
+        where: { country: { code: "IN" } },
+        orderBy: { name: "asc" },
+        select: {
+          id: true, name: true, slug: true, type: true, isPublished: true,
+          country: { select: { name: true, code: true } },
+          cities: {
+            orderBy: { name: "asc" },
+            select: { id: true, name: true, slug: true, isPublished: true, source: true, requestedAt: true },
+          },
         },
-      },
+      }),
+      this.prisma.profileLocation.groupBy({ by: ["cityId"], where: { isPrimary: true }, _count: { _all: true } }),
+      this.prisma.user.groupBy({ by: ["cityId"], where: { cityId: { isSet: true } }, _count: { _all: true } }),
+    ]);
+    const postCounts = new Map(posts.map(({ cityId, _count }) => [cityId, _count._all]));
+    const userCounts = new Map(users.map(({ cityId, _count }) => [cityId, _count._all]));
+    return states.map(({ cities, ...state }) => ({
+      ...state,
+      cities: cities.map((city) => ({
+        ...city,
+        _count: { profiles: postCounts.get(city.id) ?? 0, users: userCounts.get(city.id) ?? 0 },
+      })),
+    }));
+  }
+
+  @Patch("locations/states/:id")
+  @Roles("Super Admin", "Admin")
+  async updateLocationState(@Param("id") id: string, @Body() dto: UpdateLocationStateDto) {
+    const result = await this.prisma.state.updateMany({
+      where: { id, country: { code: "IN" } },
+      data: { isPublished: dto.isPublished },
     });
+    if (!result.count) throw new NotFoundException("Indian state not found");
+    return { isPublished: dto.isPublished };
   }
 
   @Post("locations/cities")
-  createCity(@Body() dto: CreateCityDto) {
-    return this.prisma.city.create({
-      data: {
-        ...dto,
-        slug: normalizeSlug(dto.slug || dto.name),
-        isPublished: dto.isPublished ?? false,
-      },
+  @Roles("Super Admin", "Admin")
+  async createCity(@Body() dto: CreateCityDto) {
+    const state = await this.prisma.state.findFirst({
+      where: { id: dto.stateId, country: { code: "IN" } }, select: { id: true },
     });
+    if (!state) throw new NotFoundException("Indian state not found");
+    const name = cityName(dto.name);
+    try {
+      return await this.prisma.city.create({
+        data: { ...name, stateId: state.id, description: dto.description,
+          source: "CUSTOM", isPublished: dto.isPublished ?? false },
+      });
+    } catch (error) {
+      if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === "P2002")
+        throw new ConflictException("This city already exists in the state");
+      throw error;
+    }
   }
 
   @Patch("locations/cities/:id")
-  updateCity(@Param("id") id: string, @Body() dto: UpdateCityDto) {
-    return this.prisma.city.update({
-      where: { id },
-      data: { ...dto, ...(dto.slug ? { slug: normalizeSlug(dto.slug) } : {}) },
+  @Roles("Super Admin", "Admin")
+  async updateCity(@Param("id") id: string, @Body() dto: UpdateCityDto) {
+    const city = await this.prisma.city.findFirst({ where: { id, ...indiaLocation } });
+    if (!city) throw new NotFoundException("Indian city not found");
+    if (dto.name && city.source !== "CUSTOM") throw new BadRequestException("Only custom cities can be renamed");
+    try {
+      return await this.prisma.city.update({
+        where: { id },
+        data: {
+          ...(dto.name ? cityName(dto.name) : {}),
+          description: dto.description,
+          isPublished: dto.isPublished,
+          ...(dto.isPublished ? { requestedAt: null } : {}),
+        },
+      });
+    } catch (error) {
+      if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === "P2002")
+        throw new ConflictException("This city already exists in the state");
+      throw error;
+    }
+  }
+
+  @Get("pages")
+  pages(@Query("group") group?: string, @Query("q") query?: string, @Query("page") rawPage?: string) {
+    const page = rawPage === undefined ? 1 : Number(rawPage);
+    if (!Number.isInteger(page) || page < 1 || page > 1000 || (query !== undefined && typeof query !== "string")) {
+      throw new BadRequestException("Invalid page search");
+    }
+    return listWebsitePages(this.prisma, group ?? "core", query?.trim().slice(0, 100) ?? "", page);
+  }
+
+  @Put("pages/seo")
+  @Roles("Super Admin", "Admin", "Content Editor")
+  async saveWebsiteSeo(@Body() dto: WebsiteSeoDto) {
+    const path = websitePath(dto.path);
+    if (!await websitePageExists(this.prisma, path)) throw new NotFoundException("Website page not found");
+    const title = dto.seoTitle.trim();
+    const description = dto.metaDescription.trim();
+    if (!title || !description) throw new BadRequestException("Title and description are required");
+    const canonical = dto.canonicalUrl?.trim();
+    const url = canonical ? URL.parse(canonical) : null;
+    if (canonical && (!url || !["http:", "https:"].includes(url.protocol) || url.username || url.password || url.hash)) {
+      throw new BadRequestException("Enter an absolute HTTP or HTTPS canonical URL without a fragment");
+    }
+    const data = {
+      seoTitle: title, metaDescription: description, canonicalUrl: url?.href ?? null,
+      ogTitle: dto.ogTitle?.trim() || null, ogDescription: dto.ogDescription?.trim() || null,
+      robotsIndex: !lockedPage(path) && dto.robotsIndex,
+      robotsFollow: path !== "/account" && path !== "/post-ad" && dto.robotsFollow,
+    };
+    return this.prisma.seoMeta.upsert({
+      where: { entityType_entityId: { entityType: "PAGE", entityId: path } },
+      create: { entityType: "PAGE", entityId: path, ...data },
+      update: data, select: websiteSeoSelect,
     });
+  }
+
+  @Delete("pages/seo")
+  async resetWebsiteSeo(@Query("path") value: string) {
+    const path = websitePath(value);
+    await this.prisma.seoMeta.deleteMany({ where: { entityType: "PAGE", entityId: path } });
+    return { reset: true };
   }
 
   @Get("seo")
@@ -675,9 +868,31 @@ export class AdminController {
   }
 
   @Put("settings/:key")
-  updateSetting(@Param("key") key: string, @Body() dto: UpdateSettingDto) {
+  async updateSetting(@Param("key") key: string, @Body() dto: UpdateSettingDto) {
     const normalizedKey = normalizeSlug(key).replace(/-/g, ".");
-    const data = { value: dto.value as Prisma.InputJsonValue, isPublic: dto.isPublic };
+    let value: Prisma.InputJsonValue = dto.value as Prisma.InputJsonValue;
+    if (normalizedKey === "home.banner") {
+      const imageUrl = dto.value.imageUrl;
+      if (typeof imageUrl !== "string") throw new BadRequestException("Select a banner photo");
+      const image = await this.prisma.mediaAsset.findFirst({
+        where: {
+          secureUrl: imageUrl, folder: "banners", resourceType: "IMAGE",
+          OR: [{ deletedAt: null }, { deletedAt: { isSet: false } }],
+        },
+        select: { secureUrl: true },
+      });
+      if (!image) throw new BadRequestException("Banner photo was not found");
+      value = image.secureUrl;
+    }
+    if (normalizedKey === "home.banner.content") {
+      const { title, href } = dto.value;
+      if (typeof title !== "string" || !title.trim() || title.trim().length > 120 ||
+          typeof href !== "string" || href.length > 250 || !/^\/(?![\/\\])[^\\\s]*$/.test(href)) {
+        throw new BadRequestException("Enter banner text and a valid website path");
+      }
+      value = { title: title.trim(), href };
+    }
+    const data = { value, isPublic: dto.isPublic };
     return this.prisma.siteSetting.upsert({
       where: { key: normalizedKey },
       update: data,

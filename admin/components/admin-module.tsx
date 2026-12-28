@@ -1,8 +1,11 @@
 "use client";
 
 import { useRouter } from "next/navigation";
+import Link from "next/link";
 import { FormEvent, useState, useTransition } from "react";
+import { ConfirmAction } from "./post-trash";
 import { BlogStudio } from "./blog-studio";
+import { ConfirmationModal } from "./confirmation-modal";
 
 const apiUrl = process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:4000/api/v1";
 
@@ -22,11 +25,14 @@ type City = {
   name: string;
   slug: string;
   isPublished: boolean;
-  _count: { profiles: number };
+  source?: string;
+  requestedAt?: string;
+  _count: { profiles: number; users: number };
 };
-type State = { id: string; name: string; slug: string; isPublished: boolean; cities: City[] };
+type State = { id: string; name: string; slug: string; type?: string; isPublished: boolean; cities: City[] };
 type Profile = {
   id: string;
+  ownerId?: string | null;
   displayName: string;
   slug: string;
   age: number;
@@ -116,15 +122,6 @@ type AdvertiserUser = {
     createdAt: string;
   }[];
 };
-type CategoryRow = {
-  id: string;
-  name: string;
-  slug: string;
-  description: string;
-  imageUrl?: string;
-  isPublished: boolean;
-  sortOrder: number;
-};
 type BlogRow = {
   id?: string;
   title: string;
@@ -138,7 +135,7 @@ type BlogRow = {
 
 let sessionRefresh: Promise<boolean> | undefined;
 
-async function adminFetch(path: string, options: RequestInit) {
+export async function adminFetch(path: string, options: RequestInit) {
   const init = { ...options, credentials: "include" as const };
   const response = await fetch(`${apiUrl}${path}`, init);
   if (response.status !== 401) return response;
@@ -149,7 +146,7 @@ async function adminFetch(path: string, options: RequestInit) {
   return response;
 }
 
-async function request(path: string, method = "GET", body?: unknown) {
+export async function request(path: string, method = "GET", body?: unknown) {
   const response = await adminFetch(path, {
     method,
     credentials: "include",
@@ -162,29 +159,6 @@ async function request(path: string, method = "GET", body?: unknown) {
     throw new Error(message || `Request failed (${response.status})`);
   }
   return payload;
-}
-
-async function uploadCategoryImage(file: File, category: CategoryRow) {
-  if (!file.type.startsWith("image/")) throw new Error("Please select an image file.");
-  if (file.size > 5 * 1024 * 1024) throw new Error("Image must be smaller than 5 MB.");
-  const form = new FormData();
-  form.set("file", file);
-  const response = await adminFetch(`/admin/categories/${category.id}/image`, {
-    method: "POST",
-    credentials: "include",
-    body: form,
-  });
-  const uploaded = (await response.json().catch(() => null)) as {
-    imageUrl?: string;
-    message?: string | string[];
-  } | null;
-  if (!response.ok || !uploaded?.imageUrl) {
-    const message = Array.isArray(uploaded?.message)
-      ? uploaded.message.join(", ")
-      : uploaded?.message;
-    throw new Error(message || "Image upload failed.");
-  }
-  return uploaded.imageUrl;
 }
 
 function useAction() {
@@ -224,6 +198,7 @@ function Empty({ children }: { children: React.ReactNode }) {
 }
 
 function ProfilesModule({ data }: { data: unknown }) {
+  const router = useRouter();
   const payload = (data ?? {}) as { profiles?: Profile[]; locations?: State[] };
   const profiles = payload.profiles ?? [];
   const states = payload.locations ?? [];
@@ -356,6 +331,15 @@ function ProfilesModule({ data }: { data: unknown }) {
                 ) : null}
               </div>
               <div className="flex flex-wrap gap-2">
+                {profile.ownerId && <button type="button" disabled={pending}
+                  className="rounded-lg border border-white/15 px-3 py-2 text-sm font-bold disabled:opacity-50"
+                  onClick={() => {
+                    const text = window.prompt("Notification for this post owner");
+                    if (!text?.trim()) return;
+                    run(() => request(`/admin/profiles/${profile.id}/notifications`, "POST", { message: text.trim() }), "Notification sent.");
+                  }}>
+                  Send notification
+                </button>}
                 {profile.promotionPlan &&
                 profile.paymentStatus === "PENDING" &&
                 profile.paymentProofUrl ? (
@@ -473,33 +457,24 @@ function ProfilesModule({ data }: { data: unknown }) {
                   Rank
                 </button>
                 {profile.status !== "PUBLISHED" && !profile.promotionPlan ? (
-                  <button
-                    disabled={pending}
-                    onClick={() =>
-                      run(
-                        () => request(`/admin/profiles/${profile.id}/publish`, "POST"),
-                        "Profile published.",
-                      )
-                    }
-                    className="rounded-lg bg-brand px-3 py-2 text-sm font-bold disabled:opacity-50"
-                  >
-                    Publish
-                  </button>
+                  <ConfirmAction label="Publish" question={`Publish ${profile.displayName} on the public website?`}
+                    action={async () => {
+                      await request(`/admin/profiles/${profile.id}/publish`, "POST");
+                      router.refresh();
+                    }} />
                 ) : null}
+                <ConfirmAction label="Move to Trash" question={`Move ${profile.displayName} to Trash for 30 days?`}
+                  action={async () => {
+                    await request(`/admin/profiles/${profile.id}`, "DELETE");
+                    window.dispatchEvent(new Event("ourly-trash-change"));
+                    router.refresh();
+                  }} />
                 {profile.status !== "ARCHIVED" ? (
-                  <button
-                    disabled={pending}
-                    onClick={() =>
-                      run(
-                        () =>
-                          request(`/admin/profiles/${profile.id}`, "PATCH", { status: "ARCHIVED" }),
-                        "Profile archived.",
-                      )
-                    }
-                    className="rounded-lg border border-white/15 px-3 py-2 text-sm font-bold disabled:opacity-50"
-                  >
-                    Archive
-                  </button>
+                  <ConfirmAction label="Archive" question={`Remove ${profile.displayName} from public listings?`}
+                    action={async () => {
+                      await request(`/admin/profiles/${profile.id}`, "PATCH", { status: "ARCHIVED" });
+                      router.refresh();
+                    }} />
                 ) : null}
               </div>
             </article>
@@ -587,6 +562,7 @@ function ProfilesModule({ data }: { data: unknown }) {
 }
 
 function MediaCard({ media }: { media: Media }) {
+  const [confirmDelete, setConfirmDelete] = useState(false);
   const [altText, setAltText] = useState(media.altText);
   const [title, setTitle] = useState(media.title ?? "");
   const { pending, message, run } = useAction();
@@ -631,18 +607,19 @@ function MediaCard({ media }: { media: Media }) {
         {media.folder === "banners" ? (
           <button type="button" disabled={pending} className="mt-2 min-h-10 w-full rounded-lg border border-white/15 text-sm"
             onClick={() => run(() => request("/admin/settings/home-banner", "PUT",
-              { value: media.secureUrl, isPublic: true }), "Homepage banner updated.")}>
+              { value: { imageUrl: media.secureUrl }, isPublic: true }), "Homepage banner updated.")}>
             Use as homepage banner
           </button>
         ) : null}
         <button type="button" disabled={pending || media._count.profiles > 0}
           className="mt-2 min-h-10 w-full rounded-lg border border-white/15 text-sm text-brand disabled:opacity-50"
-          onClick={() => {
-            if (window.confirm("Delete this image?"))
-              run(() => request(`/admin/media/${media.id}`, "DELETE"), "Image deleted.");
-          }}>
+          onClick={() => setConfirmDelete(true)}>
           Delete image
         </button>
+        <ConfirmationModal open={confirmDelete} title="Delete image?"
+          message={`Are you sure you want to delete ${media.altText || media.title || "this image"}?`}
+          confirmLabel="Delete image" pending={pending} onCancel={() => setConfirmDelete(false)}
+          onConfirm={() => { setConfirmDelete(false); run(() => request(`/admin/media/${media.id}`, "DELETE"), "Image deleted."); }} />
         <Notice message={message} />
       </div>
     </article>
@@ -710,103 +687,163 @@ function MediaModule({ data }: { data: unknown }) {
 }
 
 function LocationsModule({ data }: { data: unknown }) {
-  const states = Array.isArray(data) ? (data as State[]) : [];
+  const states = Array.isArray(data) ? data as State[] : [];
   const { pending, message, run } = useAction();
+  const [tab, setTab] = useState<"states" | "cities">("cities");
+  const [search, setSearch] = useState("");
+  const [stateFilter, setStateFilter] = useState("");
+  const [status, setStatus] = useState("all");
+  const [page, setPage] = useState(1);
+  const [editing, setEditing] = useState<City | null>(null);
+  const query = search.trim().toLocaleLowerCase();
+  const isCity = tab === "cities";
+  const cityCount = states.reduce((total, state) => total + state.cities.length, 0);
+  const rows = isCity
+    ? states.flatMap((state) => state.cities.map((city) => ({ state, city, name: city.name })))
+        .sort((left, right) => left.name.localeCompare(right.name) || left.state.name.localeCompare(right.state.name))
+    : states.map((state) => ({ state, city: null, name: state.name }));
+  const filtered = rows.filter(({ state, city, name }) => {
+    const active = state.isPublished && (city?.isPublished ?? true);
+    return (!isCity || !stateFilter || state.id === stateFilter)
+      && (!query || name.toLocaleLowerCase().includes(query) || state.name.toLocaleLowerCase().includes(query))
+      && (status === "all" || (status === "active" && active)
+        || (status === "inactive" && !active) || (status === "requested" && Boolean(city?.requestedAt)));
+  });
+  const perPage = 12;
+  const pages = Math.max(1, Math.ceil(filtered.length / perPage));
+  const current = Math.min(page, pages);
+  const start = (current - 1) * perPage;
+  const field = "min-h-11 w-full min-w-0 rounded-lg border border-[var(--theme-outline)] bg-surface px-3 text-sm";
+  const action = "inline-flex min-h-10 items-center rounded-lg border px-2.5 text-xs font-semibold sm:px-3 sm:text-sm disabled:opacity-50";
+
   function create(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const form = new FormData(event.currentTarget);
-    run(
-      () =>
-        request("/admin/locations/cities", "POST", {
-          stateId: form.get("stateId"),
-          name: form.get("name"),
-          isPublished: true,
-        }),
-      "City created.",
-    );
+    run(() => request("/admin/locations/cities", "POST", {
+      stateId: form.get("stateId"), name: form.get("name"), isPublished: true,
+    }), "City created.");
   }
-  const cityCount = states.reduce((total, state) => total + state.cities.length, 0);
+
   return (
-    <div className="mt-10 grid gap-8 xl:grid-cols-[minmax(0,1fr)_340px]">
-      <section>
-        <h2 className="mb-5 text-xl font-bold">
-          {states.length} states · {cityCount} cities
-        </h2>
-        <div className="space-y-3">
-          {states.map((state) => (
-            <details
-              key={state.id}
-              className="rounded-[18px] border border-white/12 bg-surface p-5"
-            >
-              <summary className="cursor-pointer list-none font-bold">
-                {state.name}{" "}
-                <span className="ml-2 text-sm font-normal text-muted">
-                  {state.cities.length} cities
-                </span>
-              </summary>
-              <div className="mt-5 grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
-                {state.cities.map((city) => (
-                  <div
-                    key={city.id}
-                    className="flex items-center justify-between gap-3 rounded-xl bg-surface-2 p-3"
-                  >
-                    <div>
-                      <p className="font-semibold">{city.name}</p>
-                      <p className="text-xs text-muted">{city._count.profiles} profiles</p>
-                    </div>
-                    <button
-                      disabled={pending}
-                      onClick={() =>
-                        run(
-                          () =>
-                            request(`/admin/locations/cities/${city.id}`, "PATCH", {
-                              isPublished: !city.isPublished,
-                            }),
-                          city.isPublished ? "City hidden." : "City published.",
-                        )
-                      }
-                      className={`h-3 w-3 rounded-full ${city.isPublished ? "bg-emerald-400" : "bg-slate-500"}`}
-                      aria-label={city.isPublished ? `Hide ${city.name}` : `Publish ${city.name}`}
-                    />
-                  </div>
-                ))}
-              </div>
-            </details>
+    <section className="mt-6 min-w-0 space-y-5 sm:mt-8">
+      <div className="flex flex-wrap items-end justify-between gap-3 border-b border-[var(--theme-outline)]">
+        <div className="flex gap-1" aria-label="Location view">
+          {(["states", "cities"] as const).map((view) => (
+            <button key={view} type="button" aria-pressed={tab === view}
+              className={`min-h-12 border-b-2 px-4 text-sm font-bold capitalize sm:px-6 sm:text-base ${tab === view ? "border-brand text-brand" : "border-transparent text-muted"}`}
+              onClick={() => { setTab(view); setSearch(""); setStatus("all"); setPage(1); setEditing(null); }}>
+              {view === "states" ? "States" : "Cities"}
+            </button>
           ))}
         </div>
-      </section>
-      <aside className="h-fit rounded-[20px] border border-white/12 bg-surface p-5">
-        <h2 className="text-xl font-bold">Add city</h2>
-        <form onSubmit={create} className="mt-5 space-y-3">
-          <select
-            required
-            name="stateId"
-            className="min-h-11 w-full rounded-xl border border-white/12 bg-surface-2 px-3"
-          >
-            <option value="">Choose state</option>
-            {states.map((state) => (
-              <option key={state.id} value={state.id}>
-                {state.name}
-              </option>
-            ))}
+        <span className="pb-3 text-xs text-muted sm:text-sm">{states.length} regions ? {cityCount.toLocaleString()} cities</span>
+      </div>
+
+      <div className={`grid gap-3 ${isCity ? "sm:grid-cols-[minmax(0,1.35fr)_minmax(0,1fr)_minmax(0,1fr)]" : "sm:grid-cols-[minmax(0,1.35fr)_minmax(0,1fr)]"}`}>
+        <input type="search" aria-label={isCity ? "Search cities" : "Search states"} placeholder={isCity ? "Search cities or states" : "Search states and territories"}
+          value={search} onChange={(event) => { setSearch(event.target.value); setPage(1); }} className={field} />
+        {isCity && (
+          <select aria-label="Filter by state" value={stateFilter} onChange={(event) => { setStateFilter(event.target.value); setPage(1); }} className={field}>
+            <option value="">All states</option>
+            {states.map((state) => <option key={state.id} value={state.id}>{state.name}</option>)}
           </select>
-          <input
-            required
-            minLength={2}
-            name="name"
-            placeholder="City name"
-            className="min-h-11 w-full rounded-xl border border-white/12 bg-surface-2 px-3"
-          />
-          <button
-            disabled={pending}
-            className="min-h-11 w-full rounded-xl bg-brand font-bold disabled:opacity-50"
-          >
-            Add and publish
-          </button>
+        )}
+        <select aria-label="Filter by status" value={status} onChange={(event) => { setStatus(event.target.value); setPage(1); }} className={field}>
+          <option value="all">All statuses</option><option value="active">Active</option><option value="inactive">Inactive</option>
+          {isCity && <option value="requested">Pending requests</option>}
+        </select>
+      </div>
+
+      <div aria-live="polite"><Notice message={message} /></div>
+      <div className="overflow-hidden rounded-xl border border-[var(--theme-outline)] bg-surface">
+        <table className="w-full text-left text-xs sm:text-sm" style={{ minWidth: 0 }}>
+          <thead>
+            <tr><th scope="col">{isCity ? "City" : "State / territory"}</th>
+              {isCity && <th scope="col" className="hidden sm:table-cell">State</th>}
+              <th scope="col">Status</th><th scope="col">Action</th></tr>
+          </thead>
+          <tbody>
+            {filtered.slice(start, start + perPage).map(({ state, city, name }) => {
+              const active = state.isPublished && (city?.isPublished ?? true);
+              const enabled = city?.isPublished ?? state.isPublished;
+              const badge = city?.requestedAt ? "Pending" : active ? "Active" : "Inactive";
+              const colors = badge === "Pending" ? "bg-amber-100 text-amber-950" : active ? "bg-emerald-100 text-emerald-950" : "bg-slate-200 text-slate-800";
+              const count = city?._count ?? state.cities.reduce((sum, item) => ({
+                profiles: sum.profiles + item._count.profiles, users: sum.users + (item._count.users ?? 0),
+              }), { profiles: 0, users: 0 });
+              return (
+                <tr key={city?.id ?? state.id}>
+                  <td className="break-words">
+                    <p className="font-semibold">{name}</p>
+                    {city && <p className="text-xs text-muted sm:hidden">{state.name}</p>}
+                    {!city && <p className="text-xs text-muted">{state.type} ? {state.cities.length} cities</p>}
+                    <p className="mt-0.5 text-xs text-muted">{count.profiles} posts ? {count.users ?? 0} users</p>
+                  </td>
+                  {city && <td className="hidden text-muted sm:table-cell">{state.name}</td>}
+                  <td>
+                    <span className={`inline-flex rounded-md px-2 py-1 font-semibold ${colors}`}>{badge}</span>
+                    {city && enabled && !state.isPublished && <p className="mt-1 text-xs text-muted">State inactive</p>}
+                  </td>
+                  <td>
+                    <div className="flex flex-wrap gap-2">
+                      <button type="button" disabled={pending}
+                        className={`${action} ${enabled ? "border-[var(--theme-outline)]" : "border-brand/60 text-brand"}`}
+                        onClick={() => run(() => request(city ? `/admin/locations/cities/${city.id}` : `/admin/locations/states/${state.id}`, "PATCH", {
+                          isPublished: !enabled,
+                        }), city?.requestedAt ? "City approved." : enabled ? "Location deactivated." : "Location activated.")}>
+                        {city?.requestedAt ? "Approve" : enabled ? "Deactivate" : "Activate"}
+                      </button>
+                      {city?.source === "CUSTOM" && <button type="button" className={`${action} border-[var(--theme-outline)]`} onClick={() => setEditing(city)}>Edit</button>}
+                    </div>
+                  </td>
+                </tr>
+              );
+            })}
+            {!filtered.length && <tr><td colSpan={isCity ? 4 : 3} className="text-center text-muted">No matching {tab}.</td></tr>}
+          </tbody>
+        </table>
+      </div>
+
+      <div className="flex flex-wrap items-center justify-between gap-3 text-sm">
+        <p className="text-muted">{filtered.length ? `Showing ${start + 1}?${Math.min(start + perPage, filtered.length)} of ${filtered.length.toLocaleString()} ${tab}` : `0 ${tab}`}</p>
+        {pages > 1 && (
+          <nav aria-label="Locations pagination" className="flex items-center gap-2">
+            <button type="button" className={`${action} border-[var(--theme-outline)]`} disabled={current === 1} onClick={() => setPage(current - 1)}>Previous</button>
+            <span className="whitespace-nowrap text-muted">{current} / {pages}</span>
+            <button type="button" className={`${action} border-[var(--theme-outline)]`} disabled={current === pages} onClick={() => setPage(current + 1)}>Next</button>
+          </nav>
+        )}
+      </div>
+
+      {editing && (
+        <form key={editing.id} className="space-y-3 rounded-xl border border-[var(--theme-outline)] bg-surface p-4" onSubmit={(event) => {
+          event.preventDefault();
+          const name = new FormData(event.currentTarget).get("name");
+          run(() => request(`/admin/locations/cities/${editing.id}`, "PATCH", { name }), "City updated.");
+        }}>
+          <h2 className="font-bold">Edit city</h2>
+          <input name="name" aria-label="City name" required minLength={2} maxLength={100} defaultValue={editing.name} className={field} />
+          <div className="flex gap-2">
+            <button disabled={pending} className={`${action} border-brand text-brand`}>Save city</button>
+            <button type="button" className={`${action} border-[var(--theme-outline)]`} onClick={() => setEditing(null)}>Close</button>
+          </div>
         </form>
-        <Notice message={message} />
-      </aside>
-    </div>
+      )}
+
+      {isCity && (
+        <details className="rounded-xl border border-[var(--theme-outline)] bg-surface p-4">
+          <summary className="cursor-pointer font-bold">Add city</summary>
+          <form onSubmit={create} className="mt-4 grid gap-3 sm:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_auto]">
+            <select required name="stateId" aria-label="Choose state" className={field}>
+              <option value="">Choose state</option>
+              {states.map((state) => <option key={state.id} value={state.id}>{state.name}</option>)}
+            </select>
+            <input required minLength={2} maxLength={100} name="name" aria-label="New city name" placeholder="City name" className={field} />
+            <button disabled={pending} className="min-h-11 rounded-lg bg-brand px-4 font-bold text-white disabled:opacity-50">Add and publish</button>
+          </form>
+        </details>
+      )}
+    </section>
   );
 }
 
@@ -814,6 +851,7 @@ function SeoModule({ data }: { data: unknown }) {
   const seo = (data ?? { metadata: [], missingAlt: [], redirects: [] }) as SeoData;
   return (
     <div className="mt-10 space-y-8">
+      <Link href="/pages" className="inline-flex min-h-11 items-center rounded-lg bg-brand px-4 font-semibold text-white">Manage page SEO</Link>
       <div className="grid gap-4 sm:grid-cols-3">
         <Metric label="Metadata records" value={seo.metadata.length} />
         <Metric label="Missing alt text" value={seo.missingAlt.length} />
@@ -1064,114 +1102,112 @@ function UsersModule({ data }: { data: unknown }) {
   </section>;
 }
 
-function CategoryEditor({ category }: { category: CategoryRow }) {
-  const [name, setName] = useState(category.name);
-  const [description, setDescription] = useState(category.description);
-  const [imageUrl, setImageUrl] = useState(category.imageUrl ?? "");
-  const [published, setPublished] = useState(category.isPublished);
-  const { pending, message, run } = useAction();
-  return (
-    <article className="rounded-[18px] border border-white/12 bg-surface p-5">
-      {imageUrl ? (
-        // Category URLs are entered by an administrator and displayed as a preview only.
-        // eslint-disable-next-line @next/next/no-img-element
-        <img
-          src={imageUrl}
-          alt={`${name} category preview`}
-          className="mb-5 aspect-[16/8] w-full rounded-xl object-cover"
-        />
-      ) : (
-        <div className="mb-5 grid aspect-[16/8] place-items-center rounded-xl bg-surface-2 text-sm text-muted">
-          Upload a homepage category image below
-        </div>
-      )}
-      <label className="mb-5 flex cursor-pointer items-center justify-center rounded-xl border border-dashed border-brand/55 bg-brand/10 px-4 py-3 text-sm font-bold text-brand transition hover:bg-brand/15">
-        {pending
-          ? "Uploading image…"
-          : imageUrl
-            ? "Replace category image"
-            : "Upload category image"}
-        <input
-          type="file"
-          accept="image/jpeg,image/png,image/webp"
-          className="sr-only"
-          disabled={pending}
-          onChange={(event) => {
-            const file = event.target.files?.[0];
-            if (!file) return;
-            run(async () => {
-              const uploadedUrl = await uploadCategoryImage(file, category);
-              setImageUrl(uploadedUrl);
-            }, "Category image uploaded and saved.");
-            event.currentTarget.value = "";
-          }}
-        />
-      </label>
-      <label className="block text-sm font-bold">
-        Name
-        <input
-          value={name}
-          onChange={(event) => setName(event.target.value)}
-          className="mt-2 min-h-11 w-full rounded-xl border border-white/12 bg-surface-2 px-3"
-        />
-      </label>
-      <label className="mt-4 block text-sm font-bold">
-        Description
-        <textarea
-          value={description}
-          onChange={(event) => setDescription(event.target.value)}
-          className="mt-2 min-h-24 w-full rounded-xl border border-white/12 bg-surface-2 p-3"
-        />
-      </label>
-      <label className="mt-4 block text-sm font-bold">
-        Image URL (filled automatically after upload)
-        <input
-          value={imageUrl}
-          onChange={(event) => setImageUrl(event.target.value)}
-          placeholder="https://…"
-          className="mt-2 min-h-11 w-full rounded-xl border border-white/12 bg-surface-2 px-3"
-        />
-      </label>
-      <label className="mt-4 flex items-center gap-2 text-sm">
-        <input
-          type="checkbox"
-          checked={published}
-          onChange={(event) => setPublished(event.target.checked)}
-        />{" "}
-        Published
-      </label>
-      <button
-        disabled={pending}
-        onClick={() =>
-          run(
-            () =>
-              request(`/admin/categories/${category.id}`, "PATCH", {
-                name,
-                description,
-                imageUrl: imageUrl || undefined,
-                isPublished: published,
-              }),
-            "Category saved.",
-          )
-        }
-        className="mt-5 rounded-xl bg-brand px-5 py-2.5 font-bold disabled:opacity-50"
-      >
-        Save category
-      </button>
-      <Notice message={message} />
-    </article>
-  );
-}
+type CategoryItem = { id: string; name: string; slug: string; isPublished: boolean; parentId?: string | null };
 
 function CategoriesModule({ data }: { data: unknown }) {
-  const categories = Array.isArray(data) ? (data as CategoryRow[]) : [];
+  const categories = Array.isArray(data) ? (data as CategoryItem[]) : [];
+  const { pending, message, run } = useAction();
+  const [editingId, setEditingId] = useState<string>();
+  const [parentId, setParentId] = useState("");
+  const parents = categories.filter((category) => !category.parentId);
+  const [name, setName] = useState("");
+  const [slug, setSlug] = useState("");
+  const [manualSlug, setManualSlug] = useState(false);
+  const [deleting, setDeleting] = useState<CategoryItem>();
+  const field = "mt-2 min-h-11 w-full rounded-xl border border-white/12 bg-surface-2 px-3";
+  const reset = () => {
+    setEditingId(undefined);
+    setParentId("");
+    setName("");
+    setSlug("");
+    setManualSlug(false);
+  };
   return (
-    <section className="mt-10">
-      <div className="grid gap-5 lg:grid-cols-2">
-        {categories.map((category) => (
-          <CategoryEditor key={category.id} category={category} />
+    <section className="mt-10 space-y-5">
+      <form
+        className="grid gap-3 rounded-xl border border-white/12 bg-surface p-5 sm:grid-cols-2 xl:grid-cols-4 sm:items-end"
+        onSubmit={(event) => {
+          event.preventDefault();
+          run(async () => {
+            const path = editingId ? `/admin/categories/${editingId}` : "/admin/categories";
+            await request(path, editingId ? "PATCH" : "POST", { name: name.trim(), slug: slug.trim(), ...(!editingId && parentId ? { parentId } : {}) });
+            reset();
+          }, editingId ? "Category saved." : parentId ? "Subcategory added." : "Category added.");
+        }}
+      >
+        <label className="text-sm font-bold">
+          {parentId ? "Subcategory name" : "Category name"}
+          <input required minLength={2} maxLength={100} value={name} className={field}
+            onChange={(event) => {
+              const value = event.target.value;
+              setName(value);
+              if (!manualSlug) {
+                setSlug(value.normalize("NFKD").toLowerCase().replace(/[\u0300-\u036f]/g, "")
+                  .replace(/[^a-z0-9]+/g, "-").slice(0, 100).replace(/^-+|-+$/g, ""));
+              }
+            }} />
+        </label>
+        <label className="text-sm font-bold">
+          Slug
+          <input required pattern="[a-z0-9]+(-[a-z0-9]+)*" maxLength={100} value={slug} className={field}
+            onChange={(event) => { setManualSlug(true); setSlug(event.target.value); }} />
+        </label>
+        <label className="text-sm font-bold">
+          Parent category
+          <select value={parentId} disabled={Boolean(editingId)} className={field}
+            onChange={(event) => setParentId(event.target.value)}>
+            <option value="">None (top-level category)</option>
+            {parents.map((parent) => <option key={parent.id} value={parent.id}>{parent.name}</option>)}
+          </select>
+        </label>
+        <div className="flex gap-2">
+          <button disabled={pending} className="rounded-xl bg-brand px-5 py-2.5 font-bold text-white disabled:opacity-50">
+            {editingId ? "Save changes" : parentId ? "Add subcategory" : "Add category"}
+          </button>
+          {editingId && <button type="button" onClick={reset} disabled={pending}>Cancel</button>}
+        </div>
+      </form>
+      <Notice message={message} />
+      <div className="overflow-hidden rounded-xl border border-white/12 bg-surface">
+        {categories.length === 0 && <p className="p-4 text-muted">No categories yet.</p>}
+        {parents.flatMap((parent) => [parent, ...categories.filter((category) => category.parentId === parent.id)]).map((category) => (
+          <div key={category.id} className={`flex flex-wrap items-center justify-between gap-3 border-b border-white/12 p-4 last:border-0 ${category.parentId ? "bg-surface-2 pl-7 sm:pl-10" : ""}`}>
+            <div>
+              <p className="font-bold">{category.name}</p>
+              <p className="mt-1 text-sm text-muted">{category.parentId ? "Subcategory" : "Category"} / {category.slug}</p>
+              <span className="mt-2 inline-block rounded-full border border-white/12 bg-surface-2 px-2.5 py-0.5 text-xs font-semibold">
+                {category.isPublished ? "Active" : "Inactive"}
+              </span>
+            </div>
+            <div className="flex flex-wrap gap-3 text-sm">
+              <button type="button" disabled={pending} className="rounded-lg border border-white/12 bg-surface px-3 py-2 font-medium" onClick={() => {
+                setEditingId(category.id);
+                setParentId(category.parentId ?? "");
+                setName(category.name);
+                setSlug(category.slug);
+                setManualSlug(true);
+              }}>Edit</button>
+              <button type="button" disabled={pending} className="rounded-lg border border-white/12 bg-surface px-3 py-2 font-medium" onClick={() => run(
+                () => request(`/admin/categories/${category.id}`, "PATCH", { isPublished: !category.isPublished }),
+                category.isPublished ? "Category deactivated." : "Category activated.",
+              )}>{category.isPublished ? "Deactivate" : "Activate"}</button>
+              <button type="button" disabled={pending} onClick={() => setDeleting(category)} className="rounded-lg border border-brand px-3 py-2 font-medium text-brand">Delete</button>
+            </div>
+          </div>
         ))}
       </div>
+      <ConfirmationModal open={Boolean(deleting)} title="Delete category?"
+        message={`Remove ${deleting?.name ?? "this category"} from the category list? Any subcategories will also be removed. Existing posts will be kept.`}
+        confirmLabel="Delete" pending={pending} onCancel={() => setDeleting(undefined)}
+        onConfirm={() => {
+          if (!deleting) return;
+          const id = deleting.id;
+          setDeleting(undefined);
+          run(async () => {
+            await request(`/admin/categories/${id}`, "DELETE");
+            if (editingId === id) reset();
+          }, "Category deleted.");
+        }} />
     </section>
   );
 }

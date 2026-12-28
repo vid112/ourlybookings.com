@@ -1,16 +1,22 @@
+import { pageMetadata } from "@/lib/page-seo";
 import type { Metadata } from "next";
 import Link from "next/link";
+import { IndiaBrowseFields } from "@/components/india-location-fields";
 import { Breadcrumbs } from "@/components/breadcrumbs";
 import { ProfileListItem } from "@/components/profile-list-item";
 import { getDirectoryOptions, getDirectoryProfiles } from "@/lib/directory";
 import { siteConfig } from "@/lib/site";
 
-export const metadata: Metadata = {
+const defaultMetadata: Metadata = {
   title: "Independent Profiles Worldwide",
   description:
     "Browse adult advertisements by country, region, city, category and profile filters.",
   alternates: { canonical: "/profiles" },
 };
+
+export function generateMetadata() {
+  return pageMetadata("/profiles", defaultMetadata);
+}
 
 type Filters = {
   q?: string;
@@ -36,9 +42,8 @@ export default async function ProfilesPage({ searchParams }: { searchParams: Pro
     getDirectoryOptions(),
     getDirectoryProfiles(filters),
   ]);
-  const selectedCountry = options?.countries.find((country) => country.slug === filters.country);
-  const selectedState = selectedCountry?.states.find((state) => state.slug === filters.state);
-  const hasFilters = Object.values(filters).some(Boolean);
+  const states = options?.countries.find((country) => country.slug === "india")?.states ?? [];
+  const hasFilters = Object.entries(filters).some(([key, value]) => key !== "country" && Boolean(value));
 
   return (
     <div className="section-space">
@@ -54,7 +59,7 @@ export default async function ProfilesPage({ searchParams }: { searchParams: Pro
           </p>
         </div>
         <form
-          className="surface-border mt-12 grid gap-3 rounded-[20px] bg-surface p-4 md:grid-cols-2 xl:grid-cols-[1.2fr_1fr_1fr_1fr_1fr_auto]"
+          className="surface-border mt-12 grid gap-3 rounded-[20px] bg-surface p-4 md:grid-cols-2 xl:grid-cols-[1.2fr_1fr_1fr_1fr_auto]"
           action="/profiles"
         >
           <input
@@ -63,40 +68,8 @@ export default async function ProfilesPage({ searchParams }: { searchParams: Pro
             placeholder="Name or keyword"
             className={filterClass}
           />
-          <select name="country" defaultValue={filters.country ?? ""} className={filterClass}>
-            <option value="">All countries</option>
-            {options?.countries.map((country) => (
-              <option key={country.id} value={country.slug}>
-                {country.name}
-              </option>
-            ))}
-          </select>
-          <select
-            name="state"
-            defaultValue={filters.state ?? ""}
-            className={filterClass}
-            disabled={!selectedCountry}
-          >
-            <option value="">All regions</option>
-            {selectedCountry?.states.map((state) => (
-              <option key={state.id} value={state.slug}>
-                {state.name}
-              </option>
-            ))}
-          </select>
-          <select
-            name="city"
-            defaultValue={filters.city ?? ""}
-            className={filterClass}
-            disabled={!selectedState}
-          >
-            <option value="">All cities</option>
-            {selectedState?.cities.map((city) => (
-              <option key={city.id} value={city.slug}>
-                {city.name}
-              </option>
-            ))}
-          </select>
+          <IndiaBrowseFields key={`${filters.state ?? ""}/${filters.city ?? ""}`} states={states}
+            initialState={filters.state} initialCity={filters.city} className={filterClass} />
           <select name="category" defaultValue={filters.category ?? ""} className={filterClass}>
             <option value="">All categories</option>
             {options?.categories.map((category) => (

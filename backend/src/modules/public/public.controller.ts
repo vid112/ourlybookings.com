@@ -17,6 +17,8 @@ import type { Response, Request } from "express";
 import { MediaService } from "../media/media.service";
 import { verifiedPreviewOwner } from "../media/preview-signature";
 import { AuthService } from "../auth/auth.service";
+import { activeIndiaCity } from "../locations/location-catalog";
+import { websitePath, websiteSeoSelect } from "../seo/website-pages";
 import { PrismaService } from "../../prisma/prisma.service";
 import { AnalyticsEventDto } from "./dto/analytics-event.dto";
 import { CreateLeadDto } from "./dto/create-lead.dto";
@@ -45,6 +47,24 @@ export class PublicController {
     response.send(asset.image);
   }
 
+  @Get("page-seo")
+  async pageSeo(@Query("path") value: string) {
+    const path = websitePath(value);
+    const seo = await this.prisma.seoMeta.findUnique({
+      where: { entityType_entityId: { entityType: "PAGE", entityId: path } }, select: websiteSeoSelect,
+    });
+    return { seo };
+  }
+
+  @Get("page-noindex")
+  async pageNoindex() {
+    const records = await this.prisma.seoMeta.findMany({
+      where: { entityType: "PAGE", robotsIndex: false, entityId: { startsWith: "/" } },
+      select: { entityId: true },
+    });
+    return records.map(({ entityId }) => entityId);
+  }
+
   @Get("site")
   async site() {
     const settings = await this.prisma.siteSetting.findMany({
@@ -55,10 +75,11 @@ export class PublicController {
   }
 
   @Get("ad-options")
-  async adOptions(@Res({ passthrough: true }) response: Response) {
-    response.setHeader("Cache-Control", "public, max-age=300, s-maxage=3600, stale-while-revalidate=86400");
+  async adOptions(@Res({ passthrough: true }) response: Response, @Query("locations") locations?: string) {
+    response.setHeader("Cache-Control", "private, max-age=30, must-revalidate");
     const [countries, categories, services] = await Promise.all([
       this.prisma.country.findMany({
+        where: { code: "IN" },
         orderBy: { name: "asc" },
         select: {
           id: true,
@@ -72,7 +93,8 @@ export class PublicController {
               id: true,
               name: true,
               slug: true,
-              cities: {
+              code: true,
+              cities: locations !== "states" && {
                 where: { isPublished: true },
                 orderBy: { name: "asc" },
                 select: {
@@ -93,7 +115,7 @@ export class PublicController {
       this.prisma.category.findMany({
         where: { isPublished: true },
         orderBy: { sortOrder: "asc" },
-        select: { id: true, name: true, slug: true, description: true, imageUrl: true },
+        select: { id: true, name: true, slug: true, description: true, imageUrl: true, parentId: true },
       }),
       this.prisma.service.findMany({
         where: { isPublished: true },
@@ -101,13 +123,16 @@ export class PublicController {
         select: { id: true, name: true, slug: true },
       }),
     ]);
-    return { countries, categories, services };
+    const parents = categories.filter((category) => !category.parentId);
+    const parentIds = new Set(parents.map(({ id }) => id));
+    const subcategories = categories.filter(({ parentId }) => parentId && parentIds.has(parentId));
+    return { countries, categories: parents, subcategories, services };
   }
 
   @Get("categories")
   categories() {
     return this.prisma.category.findMany({
-      where: { isPublished: true },
+      where: { isPublished: true, OR: [{ parentId: null }, { parentId: { isSet: false } }] },
       orderBy: { sortOrder: "asc" },
       select: { id: true, name: true, slug: true, description: true, imageUrl: true },
     });
@@ -140,7 +165,7 @@ export class PublicController {
     if (!category) throw new NotFoundException("Category not found");
     const cities = await this.prisma.city.findMany({
       where: {
-        isPublished: true,
+        ...activeIndiaCity,
         profiles: {
           some: {
             profile: {
@@ -229,15 +254,13 @@ export class PublicController {
                 some: {
                   ...(area ? { area: { slug: area } } : {}),
                   city: {
+                    isPublished: true,
                     ...(city ? { slug: city } : {}),
-                    ...(country || state
-                      ? {
-                          state: {
-                            ...(state ? { slug: state } : {}),
-                            ...(country ? { country: { slug: country } } : {}),
-                          },
-                        }
-                      : {}),
+                    state: {
+                      isPublished: true,
+                      ...(state ? { slug: state } : {}),
+                      country: { code: "IN", ...(country ? { slug: country } : {}) },
+                    },
                   },
                 },
               },
@@ -300,7 +323,7 @@ export class PublicController {
   @Get("locations")
   async locations() {
     return this.prisma.state.findMany({
-      where: { isPublished: true },
+      where: { isPublished: true, country: { code: "IN" } },
       orderBy: { name: "asc" },
       select: {
         id: true,
@@ -326,7 +349,7 @@ export class PublicController {
   @Get(["locations/:stateSlug", "locations/:stateSlug/:citySlug"])
   async location(@Param("stateSlug") stateSlug: string, @Param("citySlug") citySlug?: string) {
     return this.prisma.state.findFirstOrThrow({
-      where: { slug: stateSlug, isPublished: true },
+      where: { slug: stateSlug, isPublished: true, country: { code: "IN" } },
       include: {
         cities: {
           where: { isPublished: true, ...(citySlug ? { slug: citySlug } : {}) },
@@ -428,13 +451,13 @@ export class PublicController {
       shortIntro: true,
       contactPhone: true,
       contactWhatsapp: true,
+      contactTelegram: true,
+      contactEmail: true,
       ...(detailed
         ? {
             fullBio: true,
             availability: true,
             pricingNotes: true,
-            contactTelegram: true,
-            contactEmail: true,
           }
         : {}),
       categories: { select: { category: { select: { name: true, slug: true } } } },

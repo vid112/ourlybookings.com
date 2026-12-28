@@ -1,8 +1,13 @@
+import { pageMetadata } from "@/lib/page-seo";
 import type { Metadata } from "next";
 import Link from "next/link";
 import { getBlogPosts } from "@/lib/blog";
 
-export const metadata: Metadata = { title: "Blog", description: "Stories, updates and useful guides from Ourly Bookings.", alternates: { canonical: "/blog" } };
+const defaultMetadata: Metadata = { title: "Blog", description: "Stories, updates and useful guides from Ourly Bookings.", alternates: { canonical: "/blog" } };
+
+export function generateMetadata() {
+  return pageMetadata("/blog", defaultMetadata);
+}
 
 export default async function BlogPage() {
   const posts = await getBlogPosts();

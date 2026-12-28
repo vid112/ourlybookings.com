@@ -1,0 +1,117 @@
+"use client";
+
+import { Bell } from "lucide-react";
+import { useEffect, useState } from "react";
+
+type Notice = { id: string; title: string; message: string; href: string; createdAt: string };
+
+const api = process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:4000/api/v1";
+
+export function NotificationCenter({ scope }: { scope: "admin" | "advertiser" }) {
+  const [notices, setNotices] = useState<Notice[]>([]);
+  const [open, setOpen] = useState(false);
+  const [unread, setUnread] = useState(0);
+  const [permission, setPermission] = useState<NotificationPermission | "unsupported">(
+    () => typeof Notification === "undefined" ? "unsupported" : Notification.permission,
+  );
+  const [connected, setConnected] = useState(false);
+
+  useEffect(() => {
+    let active = true;
+    let retry: ReturnType<typeof setTimeout> | undefined;
+    let socket: WebSocket | undefined;
+    let previous: Set<string> | undefined;
+    const controller = new AbortController();
+    const refreshPath = scope === "admin" ? "/auth/admin/refresh" : "/auth/refresh";
+    const connectPath = `${api}/${scope}/notifications/connect`;
+    const request = (url: string) => fetch(url, {
+      method: "POST", credentials: "include", signal: controller.signal,
+    });
+    const connect = async () => {
+      try {
+        let response = await request(connectPath);
+        if (response.status === 401 && (await request(api + refreshPath)).ok) response = await request(connectPath);
+        if (response.status === 401) {
+          if (active) retry = setTimeout(() => void connect(), 20_000);
+          return;
+        }
+        if (response.status === 403) return;
+        if (!response.ok) throw new Error("Notifications unavailable");
+        const { ticket } = await response.json() as { ticket: string };
+        if (!active) return;
+        const url = new URL(api + "/notifications/live", window.location.origin);
+        url.protocol = url.protocol === "https:" ? "wss:" : "ws:";
+        socket = new WebSocket(url, ["notifications", ticket]);
+        socket.onopen = () => { if (active) setConnected(true); };
+        socket.onclose = () => {
+          if (!active) return;
+          setConnected(false);
+          retry = setTimeout(() => void connect(), 4000);
+        };
+        socket.onmessage = (event) => {
+          if (!active) return;
+          const items = JSON.parse(event.data as string) as Notice[];
+          const fresh = previous ? items.filter((item) => !previous?.has(item.id)) : [];
+          previous = new Set(items.map((item) => item.id));
+          setNotices(items);
+          if (!fresh.length) return;
+          setUnread((count) => count + fresh.length);
+          if (typeof Notification === "undefined" || Notification.permission !== "granted") return;
+          for (const item of fresh) {
+            try {
+              const alert = new Notification(item.title, {
+                body: item.message, tag: item.id,
+              });
+              alert.onclick = () => {
+                window.focus();
+                window.location.assign(item.href);
+                alert.close();
+              };
+            } catch {
+              // The in-app inbox is still available in browsers without desktop alerts.
+            }
+          }
+        };
+      } catch {
+        if (active) retry = setTimeout(() => void connect(), 4000);
+      }
+    };
+    void connect();
+    return () => {
+      active = false;
+      controller.abort();
+      clearTimeout(retry);
+      socket?.close();
+    };
+  }, [scope]);
+
+  return (
+    <div className="relative z-20 inline-block">
+      <button type="button" aria-expanded={open}
+        className="inline-flex min-h-10 items-center gap-2 rounded-xl border border-white/15 bg-surface px-3 text-sm font-semibold"
+        onClick={() => { setOpen(!open); setUnread(0); }}>
+        <Bell size={17} aria-hidden="true" /> Notifications{unread > 0 && <span>({unread})</span>}
+      </button>
+      {open && (
+        <section aria-label="Notifications" className="absolute right-0 mt-2 w-[min(22rem,calc(100vw-2rem))] rounded-xl border border-white/15 bg-surface-2 p-3 shadow-xl">
+          {permission === "default" && (
+            <button type="button" className="rounded-lg bg-brand px-3 py-2 text-sm font-bold text-white"
+              onClick={async () => setPermission(await Notification.requestPermission())}>
+              Allow browser notifications
+            </button>
+          )}
+          {permission === "denied" && <p className="text-xs text-muted">Allow notifications in your browser site settings.</p>}
+          <div className="mt-2 max-h-80 overflow-auto">
+            {!notices.length && <p className="p-2 text-sm text-muted">{connected ? "No notifications yet." : "Connecting to notifications..."}</p>}
+            {notices.map((item) => (
+              <a key={item.id} href={item.href} className="block rounded-lg p-2 text-sm hover:bg-surface">
+                <span className="block font-bold">{item.title}</span>
+                <span className="block break-words text-muted">{item.message}</span>
+              </a>
+            ))}
+          </div>
+        </section>
+      )}
+    </div>
+  );
+}

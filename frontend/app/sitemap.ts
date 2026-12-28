@@ -1,6 +1,7 @@
+import { noindexWebsitePaths } from "@/lib/page-seo";
 import type { MetadataRoute } from "next";
 
-import { indiaStates } from "@/data/india";
+import { getDirectoryLocations, getIndexableCategories } from "@/lib/directory";
 import { absoluteUrl } from "@/lib/site";
 import { getBlogPosts } from "@/lib/blog";
 import { getProfilesForSitemap } from "@/lib/directory";
@@ -25,12 +26,15 @@ const staticRoutes = [
   "/anti-trafficking",
   "/consent-takedown",
   "/18-plus",
+  "/help",
 ];
 
 export default async function sitemap(): Promise<MetadataRoute.Sitemap> {
-  const [profiles, blogPosts] = await Promise.all([
+  const [profiles, blogPosts, categories, excluded] = await Promise.all([
     getProfilesForSitemap(),
     getBlogPosts(),
+    getIndexableCategories(),
+    noindexWebsitePaths(),
   ]);
 
   const currentDate = new Date();
@@ -44,6 +48,7 @@ export default async function sitemap(): Promise<MetadataRoute.Sitemap> {
   }));
 
   // Indian States (High Priority for State-wide Searches)
+  const indiaStates = await getDirectoryLocations() ?? [];
   const statePages: MetadataRoute.Sitemap = indiaStates.map((state) => ({
     url: absoluteUrl(`/india/${state.slug}`),
     lastModified: currentDate,
@@ -82,6 +87,7 @@ export default async function sitemap(): Promise<MetadataRoute.Sitemap> {
     ...statePages,
     ...cityPages,
     ...profilePages,
+    ...categories.map(({ slug }) => ({ url: absoluteUrl(`/categories/${slug}`) })),
     ...blogPages,
-  ];
+  ].filter((entry) => !excluded.has(decodeURIComponent(new URL(entry.url).pathname)));
 }

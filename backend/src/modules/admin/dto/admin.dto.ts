@@ -8,6 +8,7 @@ import {
   IsOptional,
   IsString,
   IsUrl,
+  Matches,
   Max,
   MaxLength,
   Min,
@@ -48,6 +49,11 @@ export class UpdateMediaDto {
   @IsOptional()
   @IsIn(["ACTIVE", "REVIEW", "ARCHIVED"])
   usageStatus?: string;
+}
+
+export class UpdateLocationStateDto {
+  @IsBoolean()
+  isPublished: boolean;
 }
 
 export class CreateCityDto {
@@ -215,7 +221,34 @@ export class RankProfileDto {
   adminPriority: number;
 }
 
+export class CreateCategoryDto {
+  @IsOptional()
+  @IsString()
+  @MinLength(1)
+  @MaxLength(100)
+  parentId?: string;
+
+  @IsString()
+  @MinLength(2)
+  @MaxLength(100)
+  name!: string;
+
+  @Matches(/^[a-z0-9]+(?:-[a-z0-9]+)*$/)
+  @MaxLength(100)
+  slug!: string;
+}
+
 export class UpdateCategoryDto {
+  @IsOptional()
+  @Matches(/^[a-z0-9]+(?:-[a-z0-9]+)*$/)
+  @MaxLength(100)
+  slug?: string;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(100)
+  icon?: string;
+
   @IsOptional()
   @IsString()
   @MinLength(2)
@@ -241,4 +274,11 @@ export class UpdateCategoryDto {
   @Min(0)
   @Max(1000)
   sortOrder?: number;
+}
+
+export class SendPostNotificationDto {
+  @IsString()
+  @MinLength(1)
+  @MaxLength(500)
+  message!: string;
 }

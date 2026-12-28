@@ -9,7 +9,12 @@ import { MediaModule } from "./modules/media/media.module";
 import { PublicModule } from "./modules/public/public.module";
 import { PrismaModule } from "./prisma/prisma.module";
 import { validateEnvironment } from "./config/env";
+import { IndiaLocationCatalog } from "./modules/locations/location-catalog";
+import { LocationsController } from "./modules/locations/locations.controller";
 import { AdvertiserModule } from "./modules/advertiser/advertiser.module";
+
+import { NotificationsController } from "./modules/notifications/notifications.controller";
+import { NotificationsService } from "./modules/notifications/notifications.service";
 
 @Module({
   imports: [
@@ -31,7 +36,7 @@ import { AdvertiserModule } from "./modules/advertiser/advertiser.module";
     AdminModule,
     AdvertiserModule,
   ],
-  controllers: [AppController],
-  providers: [{ provide: APP_GUARD, useClass: ThrottlerGuard }],
+  controllers: [AppController, LocationsController, NotificationsController],
+  providers: [IndiaLocationCatalog, NotificationsService, { provide: APP_GUARD, useClass: ThrottlerGuard }],
 })
 export class AppModule {}

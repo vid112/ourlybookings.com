@@ -1,31 +1,22 @@
+import { pageMetadata } from "@/lib/page-seo";
 import type { Metadata } from "next";
 import Link from "next/link";
 import Image from "next/image";
 import { notFound } from "next/navigation";
 import { Phone, MessageCircle, MapPin, ShieldCheck } from "lucide-react";
 import { Breadcrumbs } from "@/components/breadcrumbs";
-import { getCity, getState, indiaStates } from "@/data/india";
 import { getDirectoryLocation, getDirectoryProfiles } from "@/lib/directory";
 
 type CityPageProps = {
   params: Promise<{ stateSlug: string; citySlug: string }>;
+  searchParams: Promise<{ category?: string }>;
 };
 
-export function generateStaticParams() {
-  return indiaStates.flatMap((state) =>
-    state.cities.map((city) => ({
-      stateSlug: state.slug,
-      citySlug: city.slug,
-    }))
-  );
-}
-
-export async function generateMetadata({ params }: CityPageProps): Promise<Metadata> {
+async function defaultMetadata({ params }: CityPageProps): Promise<Metadata> {
   const { stateSlug, citySlug } = await params;
   const apiLocation = await getDirectoryLocation(stateSlug, citySlug);
-  const fallbackCity = getCity(stateSlug, citySlug);
-  const city = apiLocation?.cities.find((item) => item.slug === citySlug) ?? fallbackCity;
-  const state = apiLocation ?? getState(stateSlug);
+  const city = apiLocation?.cities.find((item) => item.slug === citySlug);
+  const state = apiLocation;
 
   if (!city || !state) return {};
 
@@ -48,16 +39,14 @@ export async function generateMetadata({ params }: CityPageProps): Promise<Metad
   };
 }
 
-export default async function CityPage({ params }: CityPageProps) {
-  const { stateSlug, citySlug } = await params;
+export default async function CityPage({ params, searchParams }: CityPageProps) {
+  const [{ stateSlug, citySlug }, { category }] = await Promise.all([params, searchParams]);
   const [apiLocation, apiProfiles] = await Promise.all([
     getDirectoryLocation(stateSlug, citySlug),
-    getDirectoryProfiles({ state: stateSlug, city: citySlug }),
+    getDirectoryProfiles({ state: stateSlug, city: citySlug, category }),
   ]);
-  const fallbackCity = getCity(stateSlug, citySlug);
-  const fallbackState = getState(stateSlug);
-  const city = apiLocation?.cities.find((item) => item.slug === citySlug) ?? fallbackCity;
-  const state = apiLocation ?? fallbackState;
+  const city = apiLocation?.cities.find((item) => item.slug === citySlug);
+  const state = apiLocation;
 
   if (!city || !state) notFound();
 
@@ -247,4 +236,9 @@ export default async function CityPage({ params }: CityPageProps) {
       </div>
     </div>
   );
+}
+
+export async function generateMetadata(props: CityPageProps) {
+  const route = await props.params;
+  return pageMetadata(`/india/${route.stateSlug}/${route.citySlug}`, await defaultMetadata(props));
 }

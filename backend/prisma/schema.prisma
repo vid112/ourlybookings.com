@@ -131,6 +131,10 @@ model User {
   consentWork       ConsentRecord[]      @relation("ConsentReviewer")
   profiles          Profile[]            @relation("ProfileOwner")
   verificationCodes VerificationCode[]
+  cityId            String?
+  city              City? @relation(fields: [cityId], references: [id], onDelete: NoAction, onUpdate: NoAction)
+
+  @@index([cityId])
 }
 
 model VerificationCode {
@@ -338,6 +342,8 @@ model Category {
   isPublished   Boolean           @default(false)
   createdAt     DateTime          @default(now())
   updatedAt     DateTime          @updatedAt
+  deletedAt     DateTime?
+  parentId      String?
   profiles      ProfileCategory[]
 
   @@index([isPublished, sortOrder])
@@ -396,6 +402,7 @@ model State {
   name        String
   slug        String
   type        String
+  code        String?
   description String?
   isPublished Boolean  @default(false)
   country     Country  @relation(fields: [countryId], references: [id], onDelete: NoAction, onUpdate: NoAction)
@@ -404,6 +411,7 @@ model State {
   updatedAt   DateTime @updatedAt
 
   @@unique([countryId, slug])
+  @@index([countryId, code])
   @@index([isPublished, name])
 }
 
@@ -419,11 +427,15 @@ model City {
   state       State             @relation(fields: [stateId], references: [id], onDelete: NoAction, onUpdate: NoAction)
   areas       Area[]
   profiles    ProfileLocation[]
+  users       User[]
+  source      String?
+  requestedAt DateTime?
   leads       Lead[]
   createdAt   DateTime          @default(now())
   updatedAt   DateTime          @updatedAt
 
   @@unique([stateId, slug])
+  @@index([stateId, isPublished, name])
   @@index([isPublished, name])
 }
 
@@ -689,4 +701,15 @@ model ConsentRecord {
   reviewedBy   User?     @relation("ConsentReviewer", fields: [reviewedById], references: [id], onDelete: NoAction, onUpdate: NoAction)
 
   @@index([profileId, consentType, revokedAt])
+}
+
+model Notification {
+  id        String   @id @default(cuid()) @map("_id")
+  audience  String
+  title     String
+  message   String
+  href      String
+  createdAt DateTime @default(now())
+
+  @@index([audience, createdAt])
 }

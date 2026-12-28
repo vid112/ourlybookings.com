@@ -22,7 +22,7 @@ export class MediaService {
     const key = tag === "advertisement"
       ? namedMediaKey(folder, file.originalname, id, "webp")
       : `${folder}/${id}.webp`;
-    const origin = (tag === "category" || tag === "banner" ? this.config.get<string>("R2_PUBLIC_URL") : undefined) || this.config.getOrThrow<string>("MEDIA_API_URL");
+    const origin = (tag === "category" ? this.config.get<string>("R2_PUBLIC_URL") : undefined) || this.config.getOrThrow<string>("MEDIA_API_URL");
     const base = origin.replace(/\/$/, "");
     const secureUrl = `${base}/api/v1/public/media/${id}`;
     let originalStored = false;
@@ -115,14 +115,17 @@ export class MediaService {
 
   async remove(id: string) {
     const asset = await this.prisma.mediaAsset.findUniqueOrThrow({ where: { id } });
-    const [profile, proof, category, banner, blog] = await Promise.all([
+    const [profile, proof, category, banner, blog, homeEditor] = await Promise.all([
       this.prisma.profileMedia.findFirst({ where: { mediaId: id }, select: { mediaId: true } }),
       this.prisma.profile.findFirst({ where: { paymentProofMediaId: id }, select: { id: true } }),
       this.prisma.category.findFirst({ where: { imageUrl: asset.secureUrl }, select: { id: true } }),
       this.prisma.siteSetting.findUnique({ where: { key: "home.banner" }, select: { value: true } }),
       this.prisma.blogPost.findFirst({ where: { featuredImageUrl: asset.secureUrl, OR: [...active.OR] }, select: { id: true } }),
+      this.prisma.siteSetting.findUnique({ where: { key: "home.editor" }, select: { value: true } }),
     ]);
-    if (profile || proof || category || blog || banner?.value === asset.secureUrl) throw new BadRequestException("Image is still in use");
+    const rows = (homeEditor?.value as { rows?: { image?: unknown }[] } | undefined)?.rows;
+    const inHomeEditor = Array.isArray(rows) && rows.some((row) => row?.image === asset.secureUrl);
+    if (profile || proof || category || blog || banner?.value === asset.secureUrl || inHomeEditor) throw new BadRequestException("Image is still in use");
     await this.prisma.mediaAsset.update({
       where: { id }, data: { deletedAt: new Date(), usageStatus: "ARCHIVED" },
     });

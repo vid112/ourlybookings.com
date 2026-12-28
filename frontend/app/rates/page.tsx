@@ -1,10 +1,15 @@
+import { pageMetadata } from "@/lib/page-seo";
 import type { Metadata } from "next";
 import { Breadcrumbs } from "@/components/breadcrumbs";
-export const metadata: Metadata = {
+const defaultMetadata: Metadata = {
   title: "Rates and Enquiry Information",
   description: "How independent advertisers control pricing notes and enquiry expectations.",
   alternates: { canonical: "/rates" },
 };
+
+export function generateMetadata() {
+  return pageMetadata("/rates", defaultMetadata);
+}
 export default function RatesPage() {
   return (
     <div className="section-space">

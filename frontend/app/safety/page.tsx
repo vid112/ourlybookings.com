@@ -1,11 +1,16 @@
+import { pageMetadata } from "@/lib/page-seo";
 import type { Metadata } from "next";
 import { EyeOff, Flag, ShieldCheck, UserRoundCheck } from "lucide-react";
 import { Breadcrumbs } from "@/components/breadcrumbs";
-export const metadata: Metadata = {
+const defaultMetadata: Metadata = {
   title: "Safety and Privacy",
   description: "Consent, verification, privacy and content-reporting guidance for Ourly Bookings.",
   alternates: { canonical: "/safety" },
 };
+
+export function generateMetadata() {
+  return pageMetadata("/safety", defaultMetadata);
+}
 const principles = [
   [
     UserRoundCheck,

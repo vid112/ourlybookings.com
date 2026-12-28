@@ -1,12 +1,17 @@
+import { pageMetadata } from "@/lib/page-seo";
 import type { Metadata } from "next";
 import { Breadcrumbs } from "@/components/breadcrumbs";
 import { SubmissionForm } from "@/components/submission-form";
 
-export const metadata: Metadata = {
+const defaultMetadata: Metadata = {
   title: "Contact",
   description: "Send a private support or platform enquiry to Ourly Bookings.",
   alternates: { canonical: "/contact" },
 };
+
+export function generateMetadata() {
+  return pageMetadata("/contact", defaultMetadata);
+}
 
 export default function ContactPage() {
   return (

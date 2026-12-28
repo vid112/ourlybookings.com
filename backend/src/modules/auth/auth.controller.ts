@@ -51,6 +51,7 @@ export class AuthController {
       dto.password,
       dto.mobile,
       dto.termsAccepted,
+      dto.cityId,
     );
   }
 

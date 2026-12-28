@@ -764,7 +764,11 @@ body header.sticky, body footer { background-color: var(--theme-header); }
  .advertiser-sidebar > a:first-child, .advertiser-back { display:none; }
  .advertiser-sidebar nav { margin:0; display:flex; overflow-x:auto; }
  .advertiser-sidebar nav a { white-space:nowrap; font-size:13px; padding:10px; }
- .advertiser-content { padding:16px; }
+ .advertiser-content { padding:clamp(10px, 4vw, 16px); min-width:0; }
+ .advertiser-sidebar nav { overscroll-behavior-x:contain; padding-bottom:4px; }
+ .advertiser-sidebar nav a { min-height:44px; flex-shrink:0; }
+ .advertiser-content :is(input:not([type="checkbox"]):not([type="radio"]), select, textarea) { font-size:16px; }
+ .advertiser-form-scroll, .advertiser-steps-sidebar { min-width:0; }
 }
 
 .otp-digit-group {

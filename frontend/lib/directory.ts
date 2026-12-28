@@ -1,4 +1,3 @@
-import { indiaStates } from "@/data/india";
 
 const apiUrl = process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:4000/api/v1";
 
@@ -227,48 +226,7 @@ return profiles
 }
 
 export async function getDirectoryOptions() {
-  const options = await publicApi<DirectoryOptions>("/public/ad-options", true);
-  if (!options) return null;
-
-  return {
-    ...options,
-    countries: options.countries.map((country) => {
-      if (country.code !== "IN" && country.slug !== "india") return country;
-
-      const apiStates = new Map(country.states.map((state) => [state.slug, state]));
-      const mergedStates: DirectoryState[] = indiaStates.map((indiaState) => {
-        const apiState = apiStates.get(indiaState.slug);
-        const apiCities = new Map(
-          (apiState?.cities ?? []).map((directoryCity) => [directoryCity.slug, directoryCity]),
-        );
-        const mergedCities = indiaState.cities.map((indiaCity) => ({
-          ...indiaCity,
-          ...apiCities.get(indiaCity.slug),
-        }));
-
-        for (const apiCity of apiState?.cities ?? []) {
-          if (!mergedCities.some((directoryCity) => directoryCity.slug === apiCity.slug)) {
-            mergedCities.push(apiCity);
-          }
-        }
-
-        apiStates.delete(indiaState.slug);
-        return {
-          name: indiaState.name,
-          slug: indiaState.slug,
-          type: indiaState.type,
-          summary: indiaState.summary,
-          ...apiState,
-          cities: mergedCities,
-        };
-      });
-
-      return {
-        ...country,
-        states: [...mergedStates, ...apiStates.values()],
-      };
-    }),
-  };
+  return publicApi<DirectoryOptions>("/public/ad-options", true);
 }
 
 export type CategoryLocations = {
@@ -303,26 +261,51 @@ export async function getDirectoryProfile(
 }
 
 export async function getHomeBanner() {
-  const settings = await publicApi<Record<string, unknown>>("/public/site");
+  const settings = await publicApi<Record<string, unknown>>("/public/site", true);
   const value = settings?.["home.banner"];
-  if (typeof value !== "string") return null;
-  try {
-    const url = new URL(value);
-    return ["https:", "http:"].includes(url.protocol) && url.pathname.startsWith("/api/v1/public/media/") ? value : null;
-  } catch {
-    return null;
+  const content = settings?.["home.banner.content"] as { title?: unknown; href?: unknown } | undefined;
+  let image: string | undefined;
+  if (typeof value === "string") {
+    try {
+      const url = new URL(value);
+      if (["https:", "http:"].includes(url.protocol) && url.pathname.startsWith("/api/v1/public/media/")) image = value;
+    } catch { /* Use the bundled image. */ }
   }
+  const href = typeof content?.href === "string" && /^\/(?![\/\\])[^\\\s]*$/.test(content.href) ? content.href : "/profiles";
+  const title = typeof content?.title === "string" && content.title.trim() ? content.title.trim().slice(0, 120) : "Verified Call Girls & Escorts in India";
+  const editor = settings?.["home.editor"] as { rows?: unknown[]; visibility?: Record<string, unknown> } | undefined;
+  const rows = Array.isArray(editor?.rows) ? editor.rows : [];
+  function rowSettings(id: string) {
+    const row = rows.find((item) => item && typeof item === "object" && "id" in item && item.id === id) as
+      { image?: unknown; title?: unknown; href?: unknown; visible?: unknown; newTab?: unknown; position?: unknown } | undefined;
+    const target = typeof row?.href === "string" ? row.href : undefined;
+    const safeLink = target === "" || (target && (/^\/(?![\/\\])[^\\\s]*$/.test(target) || /^https:\/\/[^\s\\]+$/i.test(target))) ? target : undefined;
+    return {
+      href: safeLink,
+      title: typeof row?.title === "string" && row.title.trim() ? row.title.trim().slice(0, 120) : undefined,
+      image: typeof row?.image === "string" && /^https?:\/\/[^\s/]+\/api\/v1\/public\/media\/[\w-]+$/.test(row.image) ? row.image : undefined,
+      visible: row?.visible !== false,
+      newTab: row?.newTab === true,
+      position: row?.position,
+    };
+  }
+  const hero = rowSettings("hero");
+  return { image: hero.visible ? image : undefined, href: hero.href ?? href, title: hero.title ?? title, newTab: hero.newTab, rowSettings, extraTrending: rows.flatMap((item) => item && typeof item === "object" && "id" in item && typeof item.id === "string" && /^trending-[a-f0-9-]{36}$/.test(item.id) ? [item.id] : []).slice(0, 30), sectionVisible: (name: string) => editor?.visibility?.[name] !== false };
+}
+
+export async function getIndexableCategories() {
+  return await publicApi<{ slug: string }[]>("/public/categories", true) ?? [];
 }
 
 export async function getDirectoryLocations() {
-  return publicApi<DirectoryState[]>("/public/locations");
+  return publicApi<DirectoryState[]>("/public/locations", true);
 }
 
 export async function getDirectoryLocation(stateSlug: string, citySlug?: string) {
   const path = citySlug
     ? `/public/locations/${encodeURIComponent(stateSlug)}/${encodeURIComponent(citySlug)}`
     : `/public/locations/${encodeURIComponent(stateSlug)}`;
-  return publicApi<DirectoryState>(path);
+  return publicApi<DirectoryState>(path, true);
 }
 export type SitemapProfile = {
   slug: string;

@@ -1,13 +1,18 @@
+import { pageMetadata } from "@/lib/page-seo";
 import type { Metadata } from "next";
 import { CalendarHeart, HeartHandshake, MessageCircleMore, Plane, Sparkles } from "lucide-react";
 import { Breadcrumbs } from "@/components/breadcrumbs";
 
-export const metadata: Metadata = {
+const defaultMetadata: Metadata = {
   title: "Services",
   description:
     "Explore non-explicit service categories offered by independently managed adult advertisers.",
   alternates: { canonical: "/services" },
 };
+
+export function generateMetadata() {
+  return pageMetadata("/services", defaultMetadata);
+}
 const items = [
   [
     HeartHandshake,

@@ -2,8 +2,9 @@
 
 import { ChevronDown, Search, SlidersHorizontal, X } from "lucide-react";
 import { useRouter } from "next/navigation";
-import { FormEvent, useEffect, useMemo, useState } from "react";
+import { FormEvent, useEffect, useState } from "react";
 import { createPortal } from "react-dom";
+import { SearchableLocation } from "./india-location-fields";
 
 const apiUrl = process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:4000/api/v1";
 type City = {
@@ -20,31 +21,34 @@ type Options = { countries: Country[]; categories: Option[]; services: Option[] 
 export function AdvancedSearchModal({ open, onClose }: { open: boolean; onClose: () => void }) {
   const router = useRouter();
   const [options, setOptions] = useState<Options>({ countries: [], categories: [], services: [] });
-  const [countrySlug, setCountrySlug] = useState("");
   const [stateSlug, setStateSlug] = useState("");
   const [citySlug, setCitySlug] = useState("");
+  const [locationReset, setLocationReset] = useState(0);
+  const [locationError, setLocationError] = useState("");
   const [filtersOpen, setFiltersOpen] = useState(false);
 
   useEffect(() => {
     if (!open) return;
-    fetch(`${apiUrl}/public/ad-options`)
-      .then((response) => response.json())
-      .then((payload: Options) => setOptions(payload))
-      .catch(() => undefined);
+    const controller = new AbortController();
+    fetch(`${apiUrl}/public/ad-options`, { signal: controller.signal, cache: "no-store" })
+       .then((response) => {
+        if (!response.ok) throw new Error("Locations are unavailable.");
+        return response.json();
+      })
+      .then((payload: Options) => { setOptions(payload); setLocationError(""); })
+      .catch(() => { if (!controller.signal.aborted) setLocationError("Locations are unavailable. Close and reopen search to retry."); });
     const previousOverflow = document.body.style.overflow;
     document.body.style.overflow = "hidden";
     const closeOnEscape = (event: KeyboardEvent) => event.key === "Escape" && onClose();
     window.addEventListener("keydown", closeOnEscape);
     return () => {
+      controller.abort();
       document.body.style.overflow = previousOverflow;
       window.removeEventListener("keydown", closeOnEscape);
     };
   }, [onClose, open]);
 
-  const states = useMemo(
-    () => options.countries.find((country) => country.slug === countrySlug)?.states ?? [],
-    [countrySlug, options.countries],
-  );
+  const states = options.countries.find((country) => country.slug === "india")?.states ?? [];
   const cities = states.find((state) => state.slug === stateSlug)?.cities ?? [];
   const areas = cities.find((city) => city.slug === citySlug)?.areas ?? [];
   if (!open) return null;
@@ -105,54 +109,14 @@ export function AdvancedSearchModal({ open, onClose }: { open: boolean; onClose:
             <input name="q" className={searchField} placeholder="Search by name or keyword…" />
           </div>
           <div className="mt-3 grid gap-3 md:grid-cols-4">
-            <select
-              name="country"
-              value={countrySlug}
-              onChange={(event) => {
-                setCountrySlug(event.target.value);
-                setStateSlug("");
-                setCitySlug("");
-              }}
-              className={searchField}
-            >
-              <option value="">All Countries</option>
-              {options.countries.map((country) => (
-                <option key={country.id} value={country.slug}>
-                  {country.name}
-                </option>
-              ))}
-            </select>
-            <select
-              name="state"
-              value={stateSlug}
-              onChange={(event) => {
-                setStateSlug(event.target.value);
-                setCitySlug("");
-              }}
-              disabled={!countrySlug}
-              className={searchField}
-            >
-              <option value="">All Regions / States</option>
-              {states.map((state) => (
-                <option key={state.id} value={state.slug}>
-                  {state.name}
-                </option>
-              ))}
-            </select>
-            <select
-              name="city"
-              value={citySlug}
-              onChange={(event) => setCitySlug(event.target.value)}
-              disabled={!stateSlug}
-              className={searchField}
-            >
-              <option value="">All Cities</option>
-              {cities.map((city) => (
-                <option key={city.id} value={city.slug}>
-                  {city.name}
-                </option>
-              ))}
-            </select>
+            <input type="hidden" name="country" value="india" />
+            <div className={`${searchField} flex items-center`}>India</div>
+            <SearchableLocation key={`state-${locationReset}`} label="Search state" name="state" className={searchField}
+              value={stateSlug} options={states.map(({ slug, name }) => ({ value: slug, label: name }))}
+              onChange={(value) => { setStateSlug(value); setCitySlug(""); }} />
+            <SearchableLocation key={`city-${locationReset}-${stateSlug}`} label="Search city" name="city" className={searchField}
+              value={citySlug} disabled={!stateSlug} options={cities.map(({ slug, name }) => ({ value: slug, label: name }))}
+              onChange={setCitySlug} />
             <select name="area" disabled={!citySlug} className={searchField}>
               <option value="">All Areas</option>
               {areas.map((area) => (
@@ -162,6 +126,7 @@ export function AdvancedSearchModal({ open, onClose }: { open: boolean; onClose:
               ))}
             </select>
           </div>
+          {locationError && <p role="status" className="mt-2 text-sm">{locationError}</p>}
           <button
             type="button"
             onClick={() => setFiltersOpen((value) => !value)}
@@ -214,7 +179,7 @@ export function AdvancedSearchModal({ open, onClose }: { open: boolean; onClose:
             <button
               type="reset"
               onClick={() => {
-                setCountrySlug("");
+                setLocationReset((value) => value + 1);
                 setStateSlug("");
                 setCitySlug("");
               }}

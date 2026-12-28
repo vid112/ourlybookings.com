@@ -32,7 +32,7 @@ const moduleCopy: Record<ModuleName, { title: string; description: string }> = {
   categories: {
     title: "Categories",
     description:
-      "Manage category names, descriptions and the images displayed on the public homepage.",
+      "Manage the categories and subcategories available in Post Ad.",
   },
   blog: {
     title: "Blogs",
@@ -40,7 +40,7 @@ const moduleCopy: Record<ModuleName, { title: string; description: string }> = {
   },
   locations: {
     title: "Locations",
-    description: "Manage the global country, region and city hierarchy and its publication state.",
+    description: "Manage Indian states, union territories, cities and user requests.",
   },
   seo: {
     title: "SEO centre",

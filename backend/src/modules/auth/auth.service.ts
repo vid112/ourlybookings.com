@@ -13,6 +13,7 @@ import { JwtService } from "@nestjs/jwt";
 import { hash, verify } from "argon2";
 import { createHash, createHmac, randomInt, randomUUID, timingSafeEqual } from "crypto";
 import { OAuth2Client, type TokenPayload } from "google-auth-library";
+import { requireActiveIndiaCity } from "../locations/location-catalog";
 import { PrismaService } from "../../prisma/prisma.service";
 import type { AccessPayload, RefreshPayload } from "./auth.types";
 import { hasScopeRole, issuer, sessionKey, type SessionScope } from "./session-scope";
@@ -48,12 +49,14 @@ export class AuthService {
     password: string,
     mobile: string | undefined,
     termsAccepted: boolean,
+    cityId?: string,
   ) {
     if (!termsAccepted) throw new BadRequestException("Terms and privacy consent are required");
     const normalizedEmail = email.trim().toLowerCase();
     if (await this.prisma.user.findUnique({ where: { email: normalizedEmail } })) {
       throw new ConflictException("An account already exists for this email");
     }
+    if (cityId) await requireActiveIndiaCity(this.prisma, cityId);
     const advertiserRole = await this.prisma.role.upsert({
       where: { name: "Advertiser" },
       update: {},
@@ -64,6 +67,7 @@ export class AuthService {
         email: normalizedEmail,
         displayName: `${firstName.trim()} ${lastName.trim()}`.trim(),
         mobile: mobile?.trim(),
+        ...(cityId ? { city: { connect: { id: cityId } } } : {}),
         passwordHash: await hash(password),
         accountStatus: "UNVERIFIED",
         termsAcceptedAt: new Date(),

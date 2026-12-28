@@ -75,9 +75,9 @@ export function Header() {
             >
               <Search size={19} />
             </button>
-            <span className="header-control header-location text-sm text-muted">
-              <Globe2 size={15} /> Global
-            </span>
+            <button type="button" onClick={() => setSearchOpen(true)} className="header-control header-location text-sm text-muted">
+              <Globe2 size={15} /> India
+            </button>
             <Link
               href="/post-ad"
               className="header-control header-post brand-gradient text-sm font-bold text-white"

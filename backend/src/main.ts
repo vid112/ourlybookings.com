@@ -1,4 +1,6 @@
 import "reflect-metadata";
+import { PrismaService } from "./prisma/prisma.service";
+import { purgeExpiredPosts } from "./prisma/post-trash";
 import { ValidationPipe } from "@nestjs/common";
 import { ConfigService } from "@nestjs/config";
 import { NestFactory } from "@nestjs/core";
@@ -7,13 +9,14 @@ import { DocumentBuilder, SwaggerModule } from "@nestjs/swagger";
 import cookieParser from "cookie-parser";
 import helmet from "helmet";
 import { AppModule } from "./app.module";
+import { NotificationsService } from "./modules/notifications/notifications.service";
 
 async function bootstrap() {
   const app = await NestFactory.create<NestExpressApplication>(AppModule, { cors: false });
   const config = app.get(ConfigService);
   const isProduction = config.get("NODE_ENV") === "production";
 
-  app.setGlobalPrefix("api/v1", { exclude: ["api/docs"] });
+  app.setGlobalPrefix("api/v1", { exclude: ["api/docs", "api/locations/states", "api/locations/cities/:stateCode"] });
   app.enableCors({
     origin: [config.getOrThrow<string>("FRONTEND_URL"), config.getOrThrow<string>("ADMIN_URL")],
     credentials: true,
@@ -52,7 +55,22 @@ async function bootstrap() {
     .build();
   SwaggerModule.setup("api/docs", app, SwaggerModule.createDocument(app, swaggerConfig));
 
+  app.get(NotificationsService).attach(app.getHttpServer());
   await app.listen(config.get<number>("PORT") ?? 4000, config.get<string>("HOST") ?? "0.0.0.0");
+  let cleaning = false;
+  const clean = async () => {
+    if (cleaning) return;
+    cleaning = true;
+    try {
+      await purgeExpiredPosts(app.get(PrismaService));
+    } catch {
+      console.error("Post trash cleanup failed; it will retry.");
+    } finally {
+      cleaning = false;
+    }
+  };
+  setInterval(() => void clean(), 60_000).unref();
+  void clean();
 }
 
 void bootstrap();

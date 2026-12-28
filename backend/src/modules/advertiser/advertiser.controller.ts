@@ -1,3 +1,4 @@
+import { listPostTrash, movePostToTrash, restorePost } from "../../prisma/post-trash";
 import {
   BadRequestException,
   Body,
@@ -12,6 +13,10 @@ import {
   UploadedFile,
   UseInterceptors,
 } from "@nestjs/common";
+import { Throttle, minutes } from "@nestjs/throttler";
+import { UserLocationDto } from "../auth/dto/register.dto";
+import { cityName, requireActiveIndiaCity } from "../locations/location-catalog";
+import { IsString, Matches, MaxLength } from "class-validator";
 import { ConfigService } from "@nestjs/config";
 import { FileInterceptor } from "@nestjs/platform-express";
 import { MediaService, type UploadedImage } from "../media/media.service";
@@ -31,6 +36,15 @@ import {
   SubmitAdvertiserAdDto,
   UpdateAdvertiserAdDto,
 } from "./dto/advertiser-ad.dto";
+
+class CityRequestDto {
+  @Matches(/^[a-zA-Z0-9_-]{1,128}$/)
+  stateId: string;
+
+  @IsString()
+  @MaxLength(100)
+  name: string;
+}
 
 const promotionPlans = {
   PRIME: { amount: 450, priority: 100 },
@@ -60,6 +74,7 @@ export class AdvertiserController {
           displayName: true,
           email: true,
           mobile: true,
+          city: { select: { id: true, name: true, stateId: true } },
           emailVerifiedAt: true,
           mobileVerifiedAt: true,
           credits: true,
@@ -81,6 +96,35 @@ export class AdvertiserController {
       }),
     ]);
     return { user, counts: { active, expired, unpublished } };
+  }
+
+  @Patch("location")
+  async updateLocation(@Body() dto: UserLocationDto, @Req() request: AuthenticatedRequest) {
+    await requireActiveIndiaCity(this.prisma, dto.cityId);
+    return this.prisma.user.update({
+      where: { id: request.user.id },
+      data: { cityId: dto.cityId },
+      select: { city: { select: { id: true, name: true, stateId: true } } },
+    });
+  }
+
+  @Post("locations/requests")
+  @Throttle({ default: { limit: 5, ttl: minutes(10) } })
+  async requestCity(@Body() dto: CityRequestDto) {
+    const state = await this.prisma.state.findFirst({
+      where: { id: dto.stateId, isPublished: true, country: { code: "IN" } },
+      select: { id: true },
+    });
+    if (!state) throw new BadRequestException("Select an active Indian state");
+    const name = cityName(dto.name);
+    const city = await this.prisma.city.upsert({
+      where: { stateId_slug: { stateId: state.id, slug: name.slug } },
+      create: { ...name, stateId: state.id, source: "CUSTOM", requestedAt: new Date(), isPublished: false },
+      update: {},
+      select: { isPublished: true, requestedAt: true },
+    });
+    if (city.isPublished || !city.requestedAt) throw new BadRequestException("This city already exists. Contact support if it is unavailable.");
+    return { pending: true };
   }
 
   @Get("ads")
@@ -106,9 +150,25 @@ export class AdvertiserController {
     })) }));
   }
 
+  private async requireActiveCategory(categoryId: string, subcategory?: string) {
+    const category = await this.prisma.category.findFirst({
+      where: { id: categoryId, isPublished: true, OR: [{ parentId: null }, { parentId: { isSet: false } }] },
+      select: { id: true },
+    });
+    if (!category) throw new BadRequestException("Select an active category");
+    if (!subcategory) return;
+    const child = await this.prisma.category.findFirst({
+      where: { parentId: categoryId, name: subcategory, isPublished: true },
+      select: { id: true },
+    });
+    if (!child) throw new BadRequestException("Select an active subcategory for this category");
+  }
+
   @Post("ads")
   async create(@Body() dto: CreateAdvertiserAdDto, @Req() request: AuthenticatedRequest) {
     const { cityId, areaId, categoryId, serviceIds, ...data } = dto;
+    await requireActiveIndiaCity(this.prisma, cityId, areaId);
+    await this.requireActiveCategory(categoryId, data.subcategory);
     const slug = await this.uniqueSlug(data.displayName);
     return this.prisma.profile.create({
       data: {
@@ -133,13 +193,26 @@ export class AdvertiserController {
     @Req() request: AuthenticatedRequest,
   ) {
     const existing = await this.owned(id, request.user.id);
-    if (existing.status === "PUBLISHED")
-      throw new BadRequestException("Published ads must be sent for admin review before editing");
     const { cityId, areaId, categoryId, serviceIds, ...data } = dto;
+    if (categoryId || data.subcategory) {
+      const selectedCategoryId = categoryId ?? (await this.prisma.profileCategory.findFirst({
+        where: { profileId: id },
+        select: { categoryId: true },
+      }))?.categoryId;
+      if (!selectedCategoryId) throw new BadRequestException("Select an active category");
+      await this.requireActiveCategory(selectedCategoryId, data.subcategory);
+    }
+    if (cityId) await requireActiveIndiaCity(this.prisma, cityId, areaId);
+    else if (areaId) throw new BadRequestException("Select a city for the area");
     return this.prisma.$transaction(async (tx) => {
       const profile = await tx.profile.update({
-        where: { id },
-        data: { ...data, moderationStatus: "DRAFT", moderationMessage: null },
+        where: { id, ownerId: request.user.id, updatedAt: existing.updatedAt },
+        data: {
+          ...data,
+          ...(existing.status === "PUBLISHED" ? { status: "DRAFT", publishedAt: null } : {}),
+          moderationStatus: "DRAFT",
+          moderationMessage: null,
+        },
       });
       if (cityId) {
         await tx.profileLocation.deleteMany({ where: { profileId: id } });
@@ -277,10 +350,14 @@ export class AdvertiserController {
       include: { media: true, locations: true, categories: true },
     });
     if (!profile) throw new BadRequestException("Advertisement was not found");
+    if (profile.status === "PUBLISHED") throw new BadRequestException("Save your edits before submitting");
     if (!profile.media.some((item) => item.role !== "VIDEO"))
       throw new BadRequestException("Upload at least one image before submitting");
     if (!profile.locations.length || !profile.categories.length)
       throw new BadRequestException("Category and city are required");
+    await Promise.all(profile.categories.map(({ categoryId }) => this.requireActiveCategory(categoryId)));
+    const location = profile.locations.find((item) => item.isPrimary) ?? profile.locations[0];
+    if (location) await requireActiveIndiaCity(this.prisma, location.cityId, location.areaId ?? undefined);
     const paymentProof = await this.prisma.mediaAsset.findFirst({
       where: {
         id: dto.paymentProofMediaId,
@@ -293,42 +370,68 @@ export class AdvertiserController {
     });
     if (!paymentProof) throw new BadRequestException("Upload a valid payment screenshot");
     const plan = promotionPlans[dto.promotionPlan];
+    const preservePayment = profile.paymentStatus === "PAID"
+      && profile.promotionPlan === dto.promotionPlan
+      && profile.paymentProofMediaId === paymentProof.id;
+    if (profile.paymentStatus === "PAID" && profile.promotionPlan !== dto.promotionPlan
+      && profile.paymentProofMediaId === paymentProof.id) {
+      throw new BadRequestException("Upload a new payment screenshot for the selected promotion plan");
+    }
     return this.prisma.$transaction(async (tx) => {
       const updated = await tx.profile.update({
-      where: { id },
+      where: { id, ownerId: request.user.id, updatedAt: profile.updatedAt },
       data: {
         moderationStatus: "PENDING",
-        paymentStatus: "PENDING",
+        paymentStatus: preservePayment ? "PAID" : "PENDING",
         promotionPlan: dto.promotionPlan,
         promotionAmount: plan.amount,
         promotionDurationDays: 3,
         promotionWindow: "Daily 6 PM–3 PM",
         paymentProofMediaId: paymentProof.id,
         paymentProofUrl: paymentProof.secureUrl,
-        paymentReference: dto.paymentReference,
-        paymentSubmittedAt: new Date(),
-        paymentVerifiedAt: null,
-        paymentVerifiedById: null,
+        paymentReference: preservePayment ? profile.paymentReference : dto.paymentReference,
+        ...(!preservePayment ? {
+          paymentSubmittedAt: new Date(),
+          paymentVerifiedAt: null,
+          paymentVerifiedById: null,
+          promotionStartsAt: null,
+          promotionEndsAt: null,
+        } : {}),
         adminPriority: plan.priority,
-        moderationMessage: "Payment proof submitted. Waiting for admin verification.",
+        moderationMessage: preservePayment
+          ? "Updated advertisement submitted for admin approval."
+          : "Payment proof submitted. Waiting for admin verification.",
         submittedAt: new Date(),
       },
       });
       await tx.consentRecord.create({
         data: { profileId: id, consentType: "MEDIA_OWNERSHIP", evidenceRef: `advertiser:${request.user.id}:submission`, grantedAt: new Date() },
       });
+      await tx.notification.create({
+        data: {
+          audience: "admin",
+          title: preservePayment ? "Updated post submitted" : "Post payment proof submitted",
+          message: updated.displayName + (preservePayment ? " is ready for review." : " is waiting for payment verification."),
+          href: preservePayment ? "/posts" : "/payments",
+        },
+      });
       return updated;
     });
   }
 
   @Delete("ads/:id")
-  async remove(@Param("id") id: string, @Req() request: AuthenticatedRequest) {
-    await this.owned(id, request.user.id);
-    await this.prisma.profile.update({
-      where: { id },
-      data: { deletedAt: new Date(), status: "ARCHIVED" },
-    });
-    return { deleted: true };
+  remove(@Param("id") id: string, @Req() request: AuthenticatedRequest) {
+    return movePostToTrash(this.prisma, id, request.user.id);
+  }
+
+  @Get("posts/trash")
+  postTrash(@Req() request: AuthenticatedRequest) {
+    return listPostTrash(this.prisma, request.user.id);
+  }
+
+  @Post("posts/trash/:id/restore")
+  restoreTrashedPost(@Param("id") id: string, @Req() request: AuthenticatedRequest) {
+    return restorePost(this.prisma, id, request.user.id);
   }
 
   private async owned(id: string, ownerId: string) {

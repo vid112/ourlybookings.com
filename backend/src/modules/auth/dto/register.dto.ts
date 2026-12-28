@@ -8,7 +8,17 @@ import {
   MinLength,
 } from "class-validator";
 
+export class UserLocationDto {
+  @IsString()
+  @Matches(/^[a-zA-Z0-9_-]{1,128}$/)
+  cityId: string;
+}
+
 export class RegisterDto {
+  @IsOptional()
+  @IsString()
+  @Matches(/^[a-zA-Z0-9_-]{1,128}$/)
+  cityId?: string;
   @IsString()
   @MinLength(2)
   @MaxLength(80)

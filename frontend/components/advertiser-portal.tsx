@@ -1,4 +1,5 @@
 "use client";
+import { ConfirmAction, PostTrash } from "./post-trash";
 
 import { useSearchParams } from "next/navigation";
 
@@ -16,7 +17,6 @@ import {
   Eye,
   EyeOff,
   FileText,
-  LogOut,
   PlusCircle,
   QrCode,
   Sparkles,
@@ -24,6 +24,7 @@ import {
   WalletCards,
 } from "lucide-react";
 import { FormEvent, useEffect, useMemo, useRef, useState } from "react";
+import { fetchIndiaLocations, IndiaAccountLocation, SearchableLocation } from "@/components/india-location-fields";
 import { TurnstileWidget } from "@/components/turnstile-widget";
 
 const apiUrl = process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:4000/api/v1";
@@ -49,7 +50,7 @@ const paymentAccountName = process.env.NEXT_PUBLIC_PAYMENT_ACCOUNT_NAME || "Abhi
 type User = { id: string; email: string; displayName?: string; roles: string[] };
 type Area = { id: string; name: string; slug: string };
 type City = { id: string; name: string; slug: string; areas: Area[] };
-type State = { id: string; name: string; slug: string; cities: City[]; country?: Country };
+type State = { id: string; name: string; slug: string; code?: string; cities?: City[]; country?: Country };
 type Country = { id: string; name: string; code: string; slug: string; states: State[] };
 type Category = { id: string; name: string; slug: string; description?: string; imageUrl?: string };
 type Service = { id: string; name: string; slug: string };
@@ -59,6 +60,7 @@ type DashboardData = {
     displayName: string;
     email: string;
     mobile?: string;
+    city?: { id: string; name: string; stateId: string } | null;
     emailVerifiedAt?: string;
     mobileVerifiedAt?: string;
     credits: number;
@@ -113,7 +115,7 @@ type Ad = {
   locations: { city: City & { state: State & { country: Country } }; area?: Area }[];
   media: { mediaId: string; role: string; media: { secureUrl: string; altText: string; resourceType: string } }[];
 };
-type AdOptions = { countries: Country[]; categories: Category[]; services: Service[] };
+type AdOptions = { countries: Country[]; categories: Category[]; subcategories?: (Category & { parentId: string })[]; services: Service[] };
 
 const apiTimeoutMessage =
   "Backend response nahi de raha. Please kuch seconds baad dobara try karein.";
@@ -205,7 +207,7 @@ export function AdvertiserPortal({ dashboard = false }: { dashboard?: boolean })
   useEffect(() => {
     let active = true;
 
-    if (!dashboard) void api<AdOptions>("/public/ad-options", undefined, 30_000)
+    if (!dashboard) void api<AdOptions>("/public/ad-options?locations=states", undefined, 30_000)
       .then((adOptions) => {
         if (!active) return;
         setOptions(adOptions);
@@ -268,12 +270,14 @@ export function AdvertiserPortal({ dashboard = false }: { dashboard?: boolean })
         data={dashboardData}
         ads={ads}
         message={message}
+        onLocationSaved={refreshAccount}
         onEdit={(ad) => router.push(`/post-ad?edit=${encodeURIComponent(ad.id)}`)}
         onDelete={async (ad) => {
-          if (!confirm(`Delete ${ad.displayName}'s advertisement?`)) return;
+
           await api(`/advertiser/ads/${ad.id}`, { method: "DELETE" });
           await refreshAccount();
-          setMessage("Advertisement deleted.");
+          window.dispatchEvent(new Event("ourly-trash-change"));
+          setMessage("Advertisement moved to Trash.");
         }}
         onLogout={async () => {
           await api("/auth/logout", { method: "POST" });
@@ -312,7 +316,7 @@ export function AdvertiserPortal({ dashboard = false }: { dashboard?: boolean })
           const optionalText = (name: string) => String(form.get(name) ?? "").trim() || undefined;
           const body = {
             adTitle: optionalText("adTitle"),
-            subcategory: optionalText("subcategory"),
+            subcategory: form.has("subcategory") ? String(form.get("subcategory")) : undefined,
             profileType: String(form.get("profileType")),
             contactVisibility: String(form.get("contactVisibility")),
             displayName: String(form.get("displayName")),
@@ -343,6 +347,13 @@ export function AdvertiserPortal({ dashboard = false }: { dashboard?: boolean })
             contactTelegram: optionalText("contactTelegram"),
             contactEmail: optionalText("contactEmail"),
           };
+          const promotionPlan = String(form.get("promotionPlan"));
+          const paymentProofFile = form.get("paymentProof");
+          const hasNewProof = paymentProofFile instanceof File && paymentProofFile.size > 0;
+          if (!hasNewProof && (!editing?.paymentProofMediaId
+            || (editing.paymentStatus === "PAID" && editing.promotionPlan !== promotionPlan))) {
+            throw new Error("Upload a payment screenshot for the selected promotion plan.");
+          }
           const draftId = editing?.id ?? pendingAdId.current;
           const ad = draftId
             ? await api<Ad>(`/advertiser/ads/${draftId}`, {
@@ -367,9 +378,8 @@ export function AdvertiserPortal({ dashboard = false }: { dashboard?: boolean })
             videoBody.set("file", videoFile);
             await api(`/advertiser/ads/${ad.id}/video/upload`, { method: "POST", body: videoBody }, 90_000);
           }
-          const paymentProofFile = form.get("paymentProof");
           let paymentProofMediaId = editing?.paymentProofMediaId;
-          if (paymentProofFile instanceof File && paymentProofFile.size > 0) {
+          if (hasNewProof) {
             setMessage("Uploading payment screenshot");
             const proof = await uploadPaymentProof(ad.id, paymentProofFile);
             paymentProofMediaId = proof.id;
@@ -380,7 +390,7 @@ export function AdvertiserPortal({ dashboard = false }: { dashboard?: boolean })
             method: "POST",
             body: JSON.stringify({
               turnstileToken: turnstileToken || undefined,
-              promotionPlan: String(form.get("promotionPlan")),
+              promotionPlan,
               mediaConsentConfirmed: form.get("mediaConsentConfirmed") === "on",
               paymentProofMediaId,
               paymentReference: optionalText("paymentReference"),
@@ -397,7 +407,7 @@ export function AdvertiserPortal({ dashboard = false }: { dashboard?: boolean })
           }
           pendingAdId.current = null;
           await refreshAccount();
-          setMessage("Ad aur payment proof admin verification ke liye submit ho gaya hai.");
+          setMessage("Advertisement submitted for admin review.");
           router.push("/account?view=posts");
           formElement.reset();
         } catch (error) {
@@ -410,11 +420,14 @@ export function AdvertiserPortal({ dashboard = false }: { dashboard?: boolean })
   );
 }
 
+const requestTrash = (path: string, method?: string) => api(path, { method });
+
 function Dashboard({
   data,
   ads,
   message,
   onEdit,
+  onLocationSaved,
   onDelete,
   onLogout,
 }: {
@@ -422,12 +435,18 @@ function Dashboard({
   ads: Ad[];
   message: string;
   onEdit: (ad: Ad) => void;
+  onLocationSaved: () => Promise<void>;
   onDelete: (ad: Ad) => Promise<void>;
   onLogout: () => Promise<void>;
 }) {
   const search = useSearchParams();
   const view = search.get("view") || "dashboard";
+  const previewDialog = useRef<HTMLDialogElement>(null);
+  const [previewAd, setPreviewAd] = useState<Ad | null>(null);
+  const [locationMessage, setLocationMessage] = useState("");
+  const [locationBusy, setLocationBusy] = useState(false);
   if (!data) return <Panel>Loading dashboard…</Panel>;
+  if (view === "trash") return <PostTrash endpoint="/advertiser/posts/trash" request={requestTrash} onRestored={() => void onLocationSaved()} />;
   const joined = new Intl.DateTimeFormat("en", { dateStyle: "medium" }).format(
     new Date(data.user.createdAt),
   );
@@ -479,16 +498,31 @@ function Dashboard({
                 Registered: {joined}
               </div>
             </div>
-            <button
-              type="button"
-              onClick={() => void onLogout()}
-              className="rust-button flex w-full justify-center gap-2"
-            >
-              <LogOut size={17} /> Logout
-            </button>
+            <ConfirmAction label="Logout" question="Log out of your account?" action={onLogout} />
           </DashboardCard>
         </div>
 
+        {view === "profile" && (
+          <form className="mt-6 space-y-4 rounded-xl border border-[var(--theme-outline)] p-5" onSubmit={async (event) => {
+            event.preventDefault();
+            const cityId = new FormData(event.currentTarget).get("cityId");
+            if (!cityId) { setLocationMessage("Choose an active city."); return; }
+            setLocationBusy(true);
+            try {
+              await api("/advertiser/location", { method: "PATCH", body: JSON.stringify({ cityId }) });
+              await onLocationSaved();
+              setLocationMessage("Location saved.");
+            } catch (error) {
+              setLocationMessage(error instanceof Error ? error.message : "Could not save location.");
+            } finally {
+              setLocationBusy(false);
+            }
+          }}>
+            <IndiaAccountLocation key={data.user.city?.id} existing={data.user.city} fieldClass={lightFieldClass} />
+            <button className="rust-button" disabled={locationBusy}>Save location</button>
+            <p role="status" className="text-sm text-muted">{locationMessage}</p>
+          </form>
+        )}
         {view === "settings" ? <div className="mt-6 rounded-xl border border-[var(--theme-outline)] p-5">
           <h3 className="text-xl font-bold">Account security</h3>
           <p className="mt-2 text-muted">Email verification is required each time you sign in. To reset your password, sign out and choose Forgot Password on the login page.</p>
@@ -542,18 +576,17 @@ function Dashboard({
                       <SupportLinks />
                     ) : null}
                   </div>
-                  <div className="flex gap-2 self-start">
-                    {ad.status !== "PUBLISHED" ? (
-                      <button onClick={() => onEdit(ad)} className="light-outline-button">
-                        Edit
-                      </button>
-                    ) : null}
-                    <button
-                      onClick={() => void onDelete(ad)}
-                      className="light-outline-button text-red-700"
-                    >
-                      Delete
+                  <div className="flex flex-wrap gap-2 self-start">
+                    <button type="button" onClick={() => onEdit(ad)} className="light-outline-button">
+                      Edit
                     </button>
+                    <button type="button" onClick={() => {
+                      setPreviewAd(ad);
+                      previewDialog.current?.showModal();
+                    }} className="light-outline-button">
+                      Preview
+                    </button>
+                    <ConfirmAction label="Move to Trash" question={`Move ${ad.displayName} to Trash for 30 days?`} action={() => onDelete(ad)} />
                   </div>
                 </article>
               ))
@@ -563,6 +596,42 @@ function Dashboard({
               </div>
             )}
           </div>
+          <dialog
+            ref={previewDialog}
+            aria-labelledby="ad-preview-title"
+            onClose={() => setPreviewAd(null)}
+            className="m-auto max-h-[85vh] w-[calc(100%-2rem)] max-w-2xl overflow-y-auto rounded-2xl border border-[var(--theme-outline)] bg-surface p-5 text-paper backdrop:bg-black/60 sm:p-8"
+          >
+            {previewAd && (
+              <>
+                <div className="flex items-start justify-between gap-4">
+                  <div>
+                    <p className="text-sm text-muted">Post preview</p>
+                    <h3 id="ad-preview-title" className="text-2xl font-bold">{previewAd.adTitle || previewAd.displayName}</h3>
+                  </div>
+                  <button type="button" className="light-outline-button" onClick={() => previewDialog.current?.close()}>
+                    Close
+                  </button>
+                </div>
+                <p className="mt-2 text-sm text-muted">
+                  {[previewAd.locations[0]?.city.name, previewAd.categories[0]?.category.name].filter(Boolean).join(" ? ")}
+                </p>
+                {previewAd.media.some((item) => item.media.resourceType === "IMAGE") && (
+                  <div className="mt-5 grid grid-cols-2 gap-3 sm:grid-cols-3">
+                    {previewAd.media.filter((item) => item.media.resourceType === "IMAGE").map((item) => (
+                      <AdPhoto key={item.mediaId} src={item.media.secureUrl} alt={item.media.altText}
+                        width={280} height={350} className="aspect-[4/5] w-full rounded-xl object-cover" />
+                    ))}
+                  </div>
+                )}
+                {previewAd.media.filter((item) => item.media.resourceType === "VIDEO").map((item) => (
+                  <video key={item.mediaId} src={adMediaUrl(item.media.secureUrl)} controls preload="none" className="mt-5 max-h-72 w-full rounded-xl" />
+                ))}
+                <p className="mt-5 whitespace-pre-wrap font-semibold">{previewAd.shortIntro}</p>
+                <p className="mt-3 whitespace-pre-wrap text-muted">{previewAd.fullBio}</p>
+              </>
+            )}
+          </dialog>
         </section>
       </div>
     </div>
@@ -876,6 +945,7 @@ function AuthPanel({
                       firstName,
                       lastName,
                       email: registerEmail,
+                      cityId: String(form.get("cityId") ?? "") || undefined,
                       mobile: String(form.get("mobile")).trim(),
                       password,
                       termsAccepted: form.get("termsAccepted") === "true",
@@ -928,6 +998,7 @@ function AuthPanel({
                 minLength={10}
                 required
               />
+              <div className="sm:col-span-2"><IndiaAccountLocation fieldClass={lightFieldClass} /></div>
               <div className="sm:col-span-2">
                 <TurnstileWidget
                   action="advertiser_register"
@@ -1243,17 +1314,37 @@ function AdForm({
   onSubmit: (event: FormEvent<HTMLFormElement>, turnstileToken: string, photos: SelectedPhoto[], photoOrder: string[], coverId: string, videoFile: File | null) => void;
   onCancel?: () => void;
 }) {
-  const existingCountryId = existing?.locations[0]?.city.state.country.id;
   const existingStateId = existing?.locations[0]?.city.state.id;
   const existingCityId = existing?.locations[0]?.city.id;
   const existingAreaId = existing?.locations[0]?.area?.id;
-  const [countryId, setCountryId] = useState(existingCountryId ?? options.countries[0]?.id ?? "");
-  const countries = options.countries;
-  const states = countries.find((country) => country.id === countryId)?.states ?? [];
-  const [stateId, setStateId] = useState(existingStateId ?? states[0]?.id ?? "");
-  const availableStates = countries.find((country) => country.id === countryId)?.states ?? [];
-  const cities = availableStates.find((state) => state.id === stateId)?.cities ?? [];
-  const [cityId, setCityId] = useState(existingCityId ?? cities[0]?.id ?? "");
+  const availableStates = options.countries.find((country) => country.code === "IN")?.states ?? [];
+  const [stateId, setStateId] = useState(availableStates.some((state) => state.id === existingStateId) ? existingStateId! : "");
+  const stateCode = availableStates.find((state) => state.id === stateId)?.code;
+  const [cities, setCities] = useState<City[]>([]);
+  const [cityId, setCityId] = useState(stateId ? existingCityId ?? "" : "");
+  const [cityStatus, setCityStatus] = useState(stateCode ? "Loading cities?" : "");
+  const [cityRetry, setCityRetry] = useState(0);
+  useEffect(() => {
+    if (!stateCode) return;
+    const controller = new AbortController();
+    fetchIndiaLocations<City>(`cities/${encodeURIComponent(stateCode)}`, controller.signal)
+      .then((result) => {
+        setCities(result);
+        setCityId((previous) => result.some((city) => city.id === previous) ? previous : "");
+        setCityStatus(result.length ? "" : "No active cities in this state.");
+      })
+      .catch(() => {
+        if (!controller.signal.aborted) setCityStatus("Could not load cities.");
+      });
+    return () => controller.abort();
+  }, [stateCode, cityRetry]);
+  const [categoryId, setCategoryId] = useState(existing?.categories[0]?.category.id ?? "");
+  const [subcategory, setSubcategory] = useState(existing?.subcategory ?? "");
+  const subcategories = (options.subcategories ?? []).filter((item) => item.parentId === categoryId);
+  const selectedSubcategory = subcategories.some((item) => item.name === subcategory) ? subcategory : "";
+  const [requestedCity, setRequestedCity] = useState("");
+  const [requestMessage, setRequestMessage] = useState("");
+  const [requestBusy, setRequestBusy] = useState(false);
   const [areaId, setAreaId] = useState(existingAreaId ?? "");
   const areas = cities.find((city) => city.id === cityId)?.areas ?? [];
   const existingPhotos = existing?.media.filter((item) => item.role !== "VIDEO") ?? [];
@@ -1306,7 +1397,9 @@ function AdForm({
   const validateStep = (section: 1 | 2 | 3 | 4) => {
     const form = formRef.current;
     if (!form) return false;
-    const issue = section === 1 && !form.querySelector('input[name="languages"]:checked')
+    const issue = section === 2 && !cities.some((city) => city.id === cityId)
+      ? "Choose an active city before continuing."
+      : section === 1 && !form.querySelector('input[name="languages"]:checked')
       ? "Select at least one language."
       : section === 2 && (form.elements.namedItem("contactVisibility") as HTMLSelectElement | null)?.value === "PUBLIC" &&
         !["contactPhone", "contactWhatsapp", "contactTelegram", "contactEmail"].some((name) =>
@@ -1365,6 +1458,11 @@ function AdForm({
         <p className="mt-1 text-sm text-[color:var(--auth-muted)]">
           Fill in the details to submit your listing for admin approval
         </p>
+        {existing?.status === "PUBLISHED" && (
+          <p className="advertiser-form-warning mt-2 rounded-lg border px-3 py-2 text-sm leading-5">
+            Saving changes takes this post offline until an admin approves the update.
+          </p>
+        )}
         {(!options.categories.length || !options.countries.length) && (
           <p className="advertiser-form-warning mt-2 rounded-lg border px-3 py-2 text-sm leading-5">
             Categories or locations are not configured yet. An admin needs to publish them before an ad can be submitted.
@@ -1379,7 +1477,8 @@ function AdForm({
               <select
                 name="categoryId"
                 className={lightFieldClass}
-                defaultValue={existing?.categories[0]?.category.id}
+                value={categoryId}
+                onChange={(event) => { setCategoryId(event.target.value); setSubcategory(""); }}
                 required
               >
                 <option value="">Select Category</option>
@@ -1392,9 +1491,10 @@ function AdForm({
             </label>
             <label>
               <LightLabel>Subcategory</LightLabel>
-              <select name="subcategory" className={lightFieldClass} defaultValue={existing?.subcategory ?? ""}>
-                <option value="">Select Subcategory</option>
-                {options.services.map((service) => <option key={service.id} value={service.name}>{service.name}</option>)}
+              <select name="subcategory" className={lightFieldClass} value={selectedSubcategory}
+                onChange={(event) => setSubcategory(event.target.value)}>
+                <option value="">{!categoryId ? "Select a category first" : subcategories.length ? "Select Subcategory" : "No subcategories available"}</option>
+                {subcategories.map((item) => <option key={item.id} value={item.name}>{item.name}</option>)}
               </select>
             </label>
             <label>
@@ -1617,69 +1717,47 @@ function AdForm({
         <div data-wizard-step="2" className={step === 2 ? "space-y-8" : "hidden"}>
           <FormSection title="Location">
             <label>
-              <LightLabel>Country *</LightLabel>
-              <select
-                className={lightFieldClass}
-                value={countryId}
-                onChange={(event) => {
-                  const nextCountry = event.target.value;
-                  const nextStates =
-                    countries.find((country) => country.id === nextCountry)?.states ?? [];
-                  const nextState = nextStates[0];
-                  setCountryId(nextCountry);
-                  setStateId(nextState?.id ?? "");
-                  setCityId(nextState?.cities[0]?.id ?? "");
-                  setAreaId("");
-                }}
-                required
-              >
-                <option value="">Select Country</option>
-                {countries.map((country) => (
-                  <option key={country.id} value={country.id}>
-                    {country.name}
-                  </option>
-                ))}
-              </select>
+              <LightLabel>Country</LightLabel>
+              <input value="India" readOnly className={lightFieldClass} />
             </label>
-            <label>
-              <LightLabel>State / Region *</LightLabel>
-              <select
-                className={lightFieldClass}
-                value={stateId}
-                onChange={(event) => {
-                  const nextStateId = event.target.value;
-                  const nextState = availableStates.find((state) => state.id === nextStateId);
-                  setStateId(nextStateId);
-                  setCityId(nextState?.cities[0]?.id ?? "");
-                  setAreaId("");
-                }}
-                required
-              >
-                <option value="">Select State / Region</option>
-                {availableStates.map((state) => (
-                  <option key={state.id} value={state.id}>
-                    {state.name}
-                  </option>
-                ))}
-              </select>
-            </label>
-            <label>
+            <div>
+              <LightLabel>State / Union territory *</LightLabel>
+              <SearchableLocation label="Search state" className={lightFieldClass} value={stateId} required
+                options={availableStates.map(({ id, name }) => ({ value: id, label: name }))}
+                onChange={(next) => { setStateId(next); setCities([]); setCityId(""); setAreaId(""); setRequestMessage(""); setCityStatus(next ? "Loading cities?" : ""); }} />
+            </div>
+            <div>
               <LightLabel>City *</LightLabel>
-              <select
-                name="cityId"
-                className={lightFieldClass}
-                value={cityId}
-                onChange={(event) => { setCityId(event.target.value); setAreaId(""); }}
-                required
-              >
-                <option value="">Select City</option>
-                {cities.map((city) => (
-                  <option key={city.id} value={city.id}>
-                    {city.name}
-                  </option>
-                ))}
-              </select>
-            </label>
+              <SearchableLocation key={`${stateId}-${cities.length}`} label="Search city" name={cityId === "other" ? undefined : "cityId"}
+                className={lightFieldClass} value={cityId} required disabled={!stateId || cityStatus === "Loading cities?" || cityStatus.startsWith("Could")}
+                options={[...cities.map(({ id, name }) => ({ value: id, label: name })), { value: "other", label: "Other City" }]}
+                onChange={(next) => { setCityId(next); setAreaId(""); setRequestMessage(""); }} />
+              {cityStatus && <p role="status" className="mt-2 text-sm text-muted">{cityStatus}</p>}
+              {cityStatus.startsWith("Could") && <button type="button" className="text-sm underline" onClick={() => {
+                setCityStatus("Loading cities?"); setCityRetry((value) => value + 1);
+              }}>Retry cities</button>}
+              {cityId === "other" && (
+                <div className="mt-3 space-y-2">
+                  <input aria-label="Missing city name" placeholder="Enter your city" className={lightFieldClass}
+                    maxLength={100} value={requestedCity} onChange={(event) => setRequestedCity(event.target.value)} />
+                  <button type="button" className="rust-button" disabled={requestBusy || requestedCity.trim().length < 2}
+                    onClick={async () => {
+                      setRequestBusy(true);
+                      try {
+                        await api("/advertiser/locations/requests", { method: "POST",
+                          body: JSON.stringify({ stateId, name: requestedCity }) });
+                        setRequestMessage("City sent for approval. It will appear once an admin enables it.");
+                        setRequestedCity("");
+                      } catch (error) {
+                        setRequestMessage(error instanceof Error ? error.message : "Could not request the city.");
+                      } finally {
+                        setRequestBusy(false);
+                      }
+                    }}>Request city</button>
+                  <p role="status" className="text-sm text-muted">{requestMessage}</p>
+                </div>
+              )}
+            </div>
             <label>
               <LightLabel>Area</LightLabel>
               <select name="areaId" className={lightFieldClass} value={areaId} onChange={(event) => setAreaId(event.target.value)}>
