@@ -1,3 +1,4 @@
+import { NotificationsService } from "../notifications/notifications.service";
 import { listPostTrash, movePostToTrash, restorePost } from "../../prisma/post-trash";
 import {
   BadRequestException,
@@ -50,6 +51,13 @@ import {
 import { CreateProfileDto, UpdateProfileDto } from "./dto/profile.dto";
 import { cleanBlogHtml } from "./blog-html";
 
+const notificationRecipient: Prisma.UserWhereInput = {
+  isActive: true,
+  accountStatus: "ACTIVE",
+  roles: { some: { role: { name: "Advertiser" } } },
+  AND: [{ OR: [{ deletedAt: null }, { deletedAt: { isSet: false } }] }],
+};
+
 type UploadedCategoryImage = {
   buffer: Buffer;
   mimetype: string;
@@ -63,7 +71,11 @@ type UploadedCategoryImage = {
 @Roles("Super Admin", "Admin", "Content Editor")
 @Controller("admin")
 export class AdminController {
-  constructor(private readonly prisma: PrismaService, private readonly images: MediaService) {}
+  constructor(
+    private readonly prisma: PrismaService,
+    private readonly images: MediaService,
+    private readonly notifications: NotificationsService,
+  ) {}
 
   @Get("dashboard")
   async dashboard() {
@@ -466,7 +478,9 @@ export class AdminController {
     if (!profile.promotionPlan || !profile.paymentProofUrl) {
       throw new BadRequestException("Payment plan and proof are required");
     }
-    return this.prisma.$transaction(async (tx) => {
+    const audience = profile.ownerId ? "advertiser:" + profile.ownerId : null;
+    const paymentChanged = profile.paymentStatus !== dto.status;
+    const result = await this.prisma.$transaction(async (tx) => {
       const updated = await tx.profile.update({
         where: { id, updatedAt: profile.updatedAt },
         data: {
@@ -480,18 +494,60 @@ export class AdminController {
               : "Payment proof could not be verified. Upload a valid screenshot."),
         },
       });
-      if (profile.ownerId && profile.paymentStatus !== dto.status) {
+      if (audience && paymentChanged) {
         await tx.notification.create({
           data: {
-            audience: "advertiser:" + profile.ownerId,
+            audience,
             title: dto.status === "PAID" ? "Payment verified" : "Payment needs attention",
             message: updated.moderationMessage ?? "Your payment status changed.",
             href: "/account?view=posts",
           },
         });
       }
+      if (paymentChanged && dto.status === "PAID") {
+        await tx.notification.create({
+          data: {
+            audience: "admin",
+            title: "Payment verified",
+            message: updated.displayName + " is ready for content approval.",
+            href: "/profiles",
+          },
+        });
+      }
       return updated;
     });
+    if (paymentChanged && audience) this.notifications.publish(audience);
+    if (paymentChanged && dto.status === "PAID") this.notifications.publish("admin");
+    return result;
+  }
+
+  @Get("notifications/recipients")
+  @Roles("Super Admin", "Admin")
+  notificationRecipients(@Query("q") query?: string) {
+    const q = typeof query === "string" ? query.trim().slice(0, 254) : "";
+    return this.prisma.user.findMany({
+      where: {
+        ...notificationRecipient,
+        ...(q ? { OR: [
+          { displayName: { contains: q, mode: "insensitive" } },
+          { email: { contains: q, mode: "insensitive" } },
+        ] } : {}),
+      },
+      orderBy: [{ displayName: "asc" }, { id: "asc" }],
+      take: 30,
+      select: { id: true, displayName: true, email: true },
+    });
+  }
+
+  @Post("notifications/recipients/:id")
+  @Roles("Super Admin", "Admin")
+  async sendUserNotification(@Param("id") id: string, @Body() dto: SendPostNotificationDto) {
+    const recipient = await this.prisma.user.findFirst({
+      where: { ...notificationRecipient, id },
+      select: { id: true },
+    });
+    if (!recipient) throw new NotFoundException("Post Ad user was not found");
+    return this.sendNotification(recipient.id, "Message from Ourly Bookings", dto.message, "/account");
   }
 
   @Post("profiles/:id/notifications")
@@ -501,16 +557,15 @@ export class AdminController {
       select: { ownerId: true },
     });
     if (!profile?.ownerId) throw new NotFoundException("Post owner was not found");
-    const message = dto.message.trim();
+    return this.sendNotification(profile.ownerId, "Message about your post", dto.message, "/account?view=posts");
+  }
+
+  private async sendNotification(userId: string, title: string, text: string, href: string) {
+    const message = text.trim();
     if (!message) throw new BadRequestException("Enter a notification message");
-    await this.prisma.notification.create({
-      data: {
-        audience: "advertiser:" + profile.ownerId,
-        title: "Message about your post",
-        message,
-        href: "/account?view=posts",
-      },
-    });
+    const audience = "advertiser:" + userId;
+    await this.prisma.notification.create({ data: { audience, title, message, href } });
+    this.notifications.publish(audience);
     return { sent: true };
   }
 

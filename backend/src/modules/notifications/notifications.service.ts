@@ -10,6 +10,12 @@ type Ticket = { audience: string; origin: string; expires: number };
 export class NotificationsService {
   private readonly tickets = new Map<string, Ticket>();
 
+  private readonly subscribers = new Map<string, Set<() => void>>();
+
+  publish(audience: string) {
+    for (const refresh of this.subscribers.get(audience) ?? []) refresh();
+  }
+
   constructor(private readonly prisma: PrismaService) {}
 
   issue(audience: string, origin: string) {
@@ -43,9 +49,15 @@ export class NotificationsService {
   private stream(client: WebSocket, audience: string) {
     let lastPayload: string | undefined;
     let loading = false;
+    let dirty = false;
     const refresh = async () => {
-      if (loading || client.readyState !== WebSocket.OPEN) return;
+      if (client.readyState !== WebSocket.OPEN) return;
+      if (loading) {
+        dirty = true;
+        return;
+      }
       loading = true;
+      dirty = false;
       try {
         const notifications = await this.prisma.notification.findMany({
           where: { audience },
@@ -62,13 +74,22 @@ export class NotificationsService {
         client.close(1011, "Notifications unavailable");
       } finally {
         loading = false;
+        if (dirty) void refresh();
       }
     };
+    const listeners = this.subscribers.get(audience) ?? new Set<() => void>();
+    listeners.add(refresh);
+    this.subscribers.set(audience, listeners);
     const interval = setInterval(() => void refresh(), 4000);
     const expiry = setTimeout(() => client.terminate(), 5 * 60_000);
     client.on("message", () => client.close(1008, "Receive only"));
     client.on("error", () => client.terminate());
-    client.once("close", () => { clearInterval(interval); clearTimeout(expiry); });
+    client.once("close", () => {
+      clearInterval(interval);
+      clearTimeout(expiry);
+      listeners.delete(refresh);
+      if (!listeners.size) this.subscribers.delete(audience);
+    });
     void refresh();
   }
 }

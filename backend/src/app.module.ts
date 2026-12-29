@@ -13,8 +13,7 @@ import { IndiaLocationCatalog } from "./modules/locations/location-catalog";
 import { LocationsController } from "./modules/locations/locations.controller";
 import { AdvertiserModule } from "./modules/advertiser/advertiser.module";
 
-import { NotificationsController } from "./modules/notifications/notifications.controller";
-import { NotificationsService } from "./modules/notifications/notifications.service";
+import { NotificationsModule } from "./modules/notifications/notifications.module";
 
 @Module({
   imports: [
@@ -35,8 +34,9 @@ import { NotificationsService } from "./modules/notifications/notifications.serv
     MediaModule,
     AdminModule,
     AdvertiserModule,
+    NotificationsModule,
   ],
-  controllers: [AppController, LocationsController, NotificationsController],
-  providers: [IndiaLocationCatalog, NotificationsService, { provide: APP_GUARD, useClass: ThrottlerGuard }],
+  controllers: [AppController, LocationsController],
+  providers: [IndiaLocationCatalog, { provide: APP_GUARD, useClass: ThrottlerGuard }],
 })
 export class AppModule {}

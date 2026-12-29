@@ -4,7 +4,7 @@ import { usePathname } from "next/navigation";
 import Link from "next/link";
 import { NotificationCenter } from "./notification-center";
 import { useEffect, useRef, useState } from "react";
-import { LayoutDashboard, FileText, UsersRound, Layers, MapPinned, SearchCheck, MessageSquare, BarChart3, Settings, ExternalLink, Newspaper, Megaphone, CreditCard, ChevronDown, List, Plus, Menu, X, Trash2 } from "lucide-react";
+import { Bell, LayoutDashboard, FileText, UsersRound, Layers, MapPinned, SearchCheck, MessageSquare, BarChart3, Settings, ExternalLink, Newspaper, Megaphone, CreditCard, ChevronDown, List, Plus, Menu, X, Trash2 } from "lucide-react";
 import { useTrashCount } from "./post-trash";
 import { AdminLogout } from "./admin-logout";
 import { ThemeToggle } from "./theme-toggle";
@@ -16,6 +16,7 @@ const navigation = [
 
   [Megaphone, "Ads & Campaigns", "/campaigns"],
   [UsersRound, "Users", "/users"],
+  [Bell, "Notifications", "/notifications"],
   [MessageSquare, "Enquiries & Reports", "/leads"],
   [Layers, "Categories", "/categories"],
   [BarChart3, "Reports", "/analytics"],
@@ -30,6 +31,7 @@ const navigation = [
 export function AdminShell({ children, user }: { children: React.ReactNode; user: { email: string; roles: string[] } }) {
   const trashCount = useTrashCount("/admin/posts/trash");
   const path = usePathname();
+  const canSendNotifications = user.roles.some((role) => role === "Admin" || role === "Super Admin");
   const [pagesOpen, setPagesOpen] = useState(path.startsWith("/pages"));
   const [blogsOpen, setBlogsOpen] = useState(path === "/blog");
   const [menuOpen, setMenuOpen] = useState(false);
@@ -63,7 +65,7 @@ export function AdminShell({ children, user }: { children: React.ReactNode; user
             onClick={() => { setMenuOpen(false); menuButton.current?.focus(); }}><X size={20} /></button>
         </div>
         <nav aria-label="Admin navigation">
-          {navigation.map(([Icon, label, href]) => href === "/pages" ? (
+          {navigation.filter(([, , href]) => href !== "/notifications" || canSendNotifications).map(([Icon, label, href]) => href === "/pages" ? (
             <div key={href} className="admin-blog-group">
               <button type="button" className="admin-blog-toggle" aria-expanded={pagesOpen}
                 aria-controls="admin-page-links" onClick={() => setPagesOpen((open) => !open)}>

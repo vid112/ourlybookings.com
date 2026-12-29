@@ -37,7 +37,10 @@ export function AdvertiserWorkspace({ children }: { children: React.ReactNode })
         <Link className="advertiser-back" href="/"><ArrowLeft size={18} />Back to website</Link>
       </aside>
       <div className="advertiser-content-shell min-w-0">
-        <div className="flex justify-end px-4 pt-4"><NotificationCenter scope="advertiser" /></div>
+        <header className="flex items-center justify-between gap-3 border-b border-current/10 px-4 py-3">
+          <span className="text-sm font-semibold">Post Ad Dashboard</span>
+          <NotificationCenter scope="advertiser" />
+        </header>
         <div className="advertiser-content">{children}</div>
       </div>
     </div>

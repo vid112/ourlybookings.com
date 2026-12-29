@@ -18,7 +18,7 @@ describe("AdminController category images", () => {
         findUniqueOrThrow: jest.fn().mockResolvedValue({ id: "category-1", name: "Massage" }),
         update,
       },
-    } as never, { upload } as never);
+    } as never, { upload } as never, { publish: jest.fn() } as never);
     const request = { user: { id: "admin-1" } } as AuthenticatedRequest;
 
     await controller.uploadCategoryImage("category-1", file, request);

@@ -1,3 +1,4 @@
+import { NotificationsService } from "../notifications/notifications.service";
 import { listPostTrash, movePostToTrash, restorePost } from "../../prisma/post-trash";
 import {
   BadRequestException,
@@ -62,6 +63,7 @@ export class AdvertiserController {
     private readonly turnstile: TurnstileService,
     private readonly images: MediaService,
     private readonly config: ConfigService,
+    private readonly notifications: NotificationsService,
   ) {}
 
   @Get("dashboard")
@@ -377,7 +379,8 @@ export class AdvertiserController {
       && profile.paymentProofMediaId === paymentProof.id) {
       throw new BadRequestException("Upload a new payment screenshot for the selected promotion plan");
     }
-    return this.prisma.$transaction(async (tx) => {
+    const audience = "advertiser:" + request.user.id;
+    const result = await this.prisma.$transaction(async (tx) => {
       const updated = await tx.profile.update({
       where: { id, ownerId: request.user.id, updatedAt: profile.updatedAt },
       data: {
@@ -412,11 +415,24 @@ export class AdvertiserController {
           audience: "admin",
           title: preservePayment ? "Updated post submitted" : "Post payment proof submitted",
           message: updated.displayName + (preservePayment ? " is ready for review." : " is waiting for payment verification."),
-          href: preservePayment ? "/posts" : "/payments",
+          href: preservePayment ? "/profiles" : "/payments",
+        },
+      });
+      await tx.notification.create({
+        data: {
+          audience,
+          title: "Post submitted",
+          message: preservePayment
+            ? "Your updated post is awaiting approval."
+            : "Your post and payment proof were received. Payment verification is pending.",
+          href: "/account?view=posts",
         },
       });
       return updated;
     });
+    this.notifications.publish("admin");
+    this.notifications.publish(audience);
+    return result;
   }
 
   @Delete("ads/:id")
