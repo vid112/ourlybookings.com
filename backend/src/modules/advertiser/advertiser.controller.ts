@@ -4,6 +4,9 @@ import {
   BadRequestException,
   Body,
   Controller,
+  ConflictException,
+  Logger,
+  ServiceUnavailableException,
   Delete,
   Get,
   Param,
@@ -14,6 +17,7 @@ import {
   UploadedFile,
   UseInterceptors,
 } from "@nestjs/common";
+import { Prisma } from "@prisma/client";
 import { Throttle, minutes } from "@nestjs/throttler";
 import { UserLocationDto } from "../auth/dto/register.dto";
 import { cityName, requireActiveIndiaCity } from "../locations/location-catalog";
@@ -58,6 +62,8 @@ const promotionPlans = {
 @UseGuards(AuthGuard)
 @Controller("advertiser")
 export class AdvertiserController {
+  private readonly logger = new Logger(AdvertiserController.name);
+
   constructor(
     private readonly prisma: PrismaService,
     private readonly turnstile: TurnstileService,
@@ -194,48 +200,95 @@ export class AdvertiserController {
     @Body() dto: UpdateAdvertiserAdDto,
     @Req() request: AuthenticatedRequest,
   ) {
-    const existing = await this.owned(id, request.user.id);
     const { cityId, areaId, categoryId, serviceIds, ...data } = dto;
+    const ownerId = request.user.id;
+    const existing = await this.prisma.profile.findFirst({
+      where: { id, ownerId, OR: [{ deletedAt: null }, { deletedAt: { isSet: false } }] },
+      select: {
+        updatedAt: true,
+        status: true,
+        locations: { select: { cityId: true, areaId: true, isPrimary: true } },
+        categories: { select: { categoryId: true } },
+        services: { select: { serviceId: true } },
+      },
+    });
+    if (!existing) throw new BadRequestException("Advertisement was not found");
     if (categoryId || data.subcategory) {
-      const selectedCategoryId = categoryId ?? (await this.prisma.profileCategory.findFirst({
-        where: { profileId: id },
-        select: { categoryId: true },
-      }))?.categoryId;
+      const selectedCategoryId = categoryId ?? existing.categories[0]?.categoryId;
       if (!selectedCategoryId) throw new BadRequestException("Select an active category");
       await this.requireActiveCategory(selectedCategoryId, data.subcategory);
     }
     if (cityId) await requireActiveIndiaCity(this.prisma, cityId, areaId);
     else if (areaId) throw new BadRequestException("Select a city for the area");
-    return this.prisma.$transaction(async (tx) => {
-      const profile = await tx.profile.update({
-        where: { id, ownerId: request.user.id, updatedAt: existing.updatedAt },
-        data: {
-          ...data,
-          ...(existing.status === "PUBLISHED" ? { status: "DRAFT", publishedAt: null } : {}),
-          moderationStatus: "DRAFT",
-          moderationMessage: null,
-        },
-      });
-      if (cityId) {
-        await tx.profileLocation.deleteMany({ where: { profileId: id } });
-        await tx.profileLocation.create({
-          data: { profileId: id, cityId, areaId, isPrimary: true },
-        });
+
+    const selectedLocation = existing.locations.find((location) => location.cityId === cityId);
+    const locationChanges = cityId && (existing.locations.length !== 1 || !selectedLocation?.isPrimary ||
+      selectedLocation.areaId !== (areaId ?? null));
+    const categoryChanges = categoryId && (existing.categories.length !== 1 ||
+      existing.categories[0]?.categoryId !== categoryId);
+    const selectedServices = new Set(serviceIds);
+    const currentServices = new Set(existing.services.map((service) => service.serviceId));
+    const addedServices = serviceIds ? [...selectedServices].filter((serviceId) => !currentServices.has(serviceId)) : [];
+    const removedServices = serviceIds ? [...currentServices].filter((serviceId) => !selectedServices.has(serviceId)) : [];
+
+    const updateProfile = {
+      where: {
+        id,
+        ownerId,
+        updatedAt: existing.updatedAt,
+        OR: [{ deletedAt: null }, { deletedAt: { isSet: false } }],
+      },
+      data: {
+        ...data,
+        ...(existing.status === "PUBLISHED" ? { status: "DRAFT", publishedAt: null } : {}),
+        moderationStatus: "DRAFT",
+        moderationMessage: null,
+      },
+    } satisfies Prisma.ProfileUpdateArgs;
+
+    try {
+      if (!locationChanges && !categoryChanges && !addedServices.length && !removedServices.length) {
+        return await this.prisma.profile.update(updateProfile);
       }
-      if (categoryId) {
-        await tx.profileCategory.deleteMany({ where: { profileId: id } });
-        await tx.profileCategory.create({ data: { profileId: id, categoryId } });
-      }
-      if (serviceIds) {
-        await tx.profileService.deleteMany({ where: { profileId: id } });
-        if (serviceIds.length) {
-          await tx.profileService.createMany({
-            data: [...new Set(serviceIds)].map((serviceId) => ({ profileId: id, serviceId })),
-          });
+      return await this.prisma.$transaction(async (tx) => {
+        const profile = await tx.profile.update(updateProfile);
+        if (cityId && locationChanges) {
+          await tx.profileLocation.deleteMany({ where: { profileId: id, cityId: { not: cityId } } });
+          if (selectedLocation) {
+            await tx.profileLocation.update({
+              where: { profileId_cityId: { profileId: id, cityId } },
+              data: { areaId: areaId ?? null, isPrimary: true },
+            });
+          } else {
+            await tx.profileLocation.create({ data: { profileId: id, cityId, areaId, isPrimary: true } });
+          }
+        }
+        if (categoryId && categoryChanges) {
+          await tx.profileCategory.deleteMany({ where: { profileId: id, categoryId: { not: categoryId } } });
+          if (!existing.categories.some((category) => category.categoryId === categoryId)) {
+            await tx.profileCategory.create({ data: { profileId: id, categoryId } });
+          }
+        }
+        if (removedServices.length) {
+          await tx.profileService.deleteMany({ where: { profileId: id, serviceId: { in: removedServices } } });
+        }
+        if (addedServices.length) {
+          await tx.profileService.createMany({ data: addedServices.map((serviceId) => ({ profileId: id, serviceId })) });
+        }
+        return profile;
+      }, { timeout: 15_000 });
+    } catch (error) {
+      if (error instanceof Prisma.PrismaClientKnownRequestError) {
+        this.logger.warn(`Ad edit failed for ${id} (${error.code})`);
+        if (["P2025", "P2034", "P2002"].includes(error.code)) {
+          throw new ConflictException("This ad changed during the save. Reload it and try again.");
+        }
+        if (error.code === "P2028") {
+          throw new ServiceUnavailableException("The ad save timed out. Please try again.");
         }
       }
-      return profile;
-    });
+      throw error;
+    }
   }
 
   @Post("ads/:id/media/upload")
