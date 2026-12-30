@@ -10,6 +10,16 @@ import { ConfirmationModal } from "./confirmation-modal";
 
 const apiUrl = process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:4000/api/v1";
 
+export function paymentProofUrl(storedUrl?: string) {
+  if (!storedUrl) return undefined;
+
+  // Protected media needs the admin session from the API used by this workspace.
+  const url = URL.parse(storedUrl, "http://localhost");
+  const media = url?.pathname.match(/^\/api\/v1\/public\/media\/([^/]+)$/);
+  if (media?.[1]) return apiUrl.replace(/\/$/, "") + "/public/media/" + media[1];
+  return url && /^https?:$/.test(url.protocol) ? storedUrl : undefined;
+}
+
 type ModuleName =
   | "profiles"
   | "users"
@@ -31,7 +41,7 @@ type City = {
   _count: { profiles: number; users: number };
 };
 type State = { id: string; name: string; slug: string; type?: string; isPublished: boolean; cities: City[] };
-type Profile = {
+export type Profile = {
   id: string;
   ownerId?: string | null;
   displayName: string;
@@ -165,7 +175,7 @@ export async function request(path: string, method = "GET", body?: unknown) {
   return payload;
 }
 
-function useAction() {
+export function useAction() {
   const router = useRouter();
   const [message, setMessage] = useState("");
   const [pending, startTransition] = useTransition();
@@ -336,14 +346,14 @@ function ProfilesModule({ data }: { data: unknown }) {
                     {profile.paymentReference ? <p>Reference: {profile.paymentReference}</p> : null}
                     {profile.paymentProofUrl ? (
                       <a
-                        href={profile.paymentProofUrl}
+                        href={paymentProofUrl(profile.paymentProofUrl)}
                         target="_blank"
                         rel="noreferrer"
                         className="mt-2 inline-flex items-center gap-3 font-bold text-brand"
                       >
                         {/* eslint-disable-next-line @next/next/no-img-element */}
                         <img
-                          src={profile.paymentProofUrl}
+                          src={paymentProofUrl(profile.paymentProofUrl)}
                           alt="Advertiser payment screenshot"
                           className="h-16 w-20 rounded-lg bg-white object-contain"
                         />

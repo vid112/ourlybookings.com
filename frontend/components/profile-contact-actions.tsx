@@ -58,7 +58,7 @@ export function ProfileContactActions({
 
   return availableLinks.map(({ label, href, icon: Icon, color, external }) => {
     const layout = compact
-      ? "inline-flex min-h-11 min-w-0 items-center justify-center gap-1.5 rounded-lg px-2 text-xs font-bold sm:size-10 sm:min-h-0 sm:shrink-0 sm:p-0"
+      ? "inline-flex min-h-12 min-w-0 items-center justify-center gap-1.5 rounded-lg px-2 text-xs font-bold sm:h-12 sm:w-14 sm:min-h-0 sm:shrink-0 sm:p-0" + (label === "Email" ? " lg:w-[76px]" : " lg:w-[104px]")
       : "inline-flex min-h-11 items-center justify-center gap-2 rounded-xl px-2.5 py-3 font-bold sm:px-6 sm:py-4";
     return (
       <a
@@ -70,7 +70,7 @@ export function ProfileContactActions({
         title={compact ? label : undefined}
         className={`${color} ${layout}`}
       >
-        <Icon size={compact ? 17 : 19} aria-hidden="true" />
+        <Icon size={19} aria-hidden="true" />
         {compact ? <span className="sm:hidden">{label}</span> : label}
       </a>
     );

@@ -36,8 +36,12 @@ import {
   QrCode,
   Sparkles,
   Upload,
+  ImagePlus,
+  Info,
+  Save,
+  ShieldCheck,
 } from "lucide-react";
-import { FormEvent, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 import { fetchIndiaLocations, IndiaAccountLocation, SearchableLocation } from "@/components/india-location-fields";
 import { TurnstileWidget } from "@/components/turnstile-widget";
 
@@ -360,9 +364,7 @@ export function AdvertiserPortal({ dashboard = false }: { dashboard?: boolean })
       busy={busy}
       message={message}
       onCancel={editing ? () => router.push("/account?view=posts") : undefined}
-      onSubmit={async (event, turnstileToken, photos, photoOrder, coverId, videoFile) => {
-        event.preventDefault();
-        const formElement = event.currentTarget;
+      onSubmit={async (formElement, turnstileToken, photos, photoOrder, coverId, videoFile, saveDraft) => {
         setBusy(true);
         setMessage("");
         try {
@@ -407,10 +409,10 @@ export function AdvertiserPortal({ dashboard = false }: { dashboard?: boolean })
           };
           const promotionPlan = String(form.get("promotionPlan")) as PlanId;
           const quotedAmount = options.promotion?.plans[promotionPlan]?.amount;
-          if (!quotedAmount) throw new Error("Promotion plans could not be loaded. Refresh and try again.");
+          if (!saveDraft && !quotedAmount) throw new Error("Promotion plans could not be loaded. Refresh and try again.");
           const paymentProofFile = form.get("paymentProof");
           const hasNewProof = paymentProofFile instanceof File && paymentProofFile.size > 0;
-          if (!hasNewProof && (!editing?.paymentProofMediaId
+          if (!saveDraft && !hasNewProof && (!editing?.paymentProofMediaId
             || (editing.paymentStatus === "PAID" && editing.promotionPlan !== promotionPlan))) {
             throw new Error("Upload a payment screenshot for the selected promotion plan.");
           }
@@ -437,6 +439,12 @@ export function AdvertiserPortal({ dashboard = false }: { dashboard?: boolean })
             const videoBody = new FormData();
             videoBody.set("file", videoFile);
             await api(`/advertiser/ads/${ad.id}/video/upload`, { method: "POST", body: videoBody }, 90_000);
+          }
+          if (saveDraft) {
+            pendingAdId.current = null;
+            await refreshAccount();
+            router.push("/account?view=posts");
+            return;
           }
           let paymentProofMediaId = editing?.paymentProofMediaId;
           if (hasNewProof) {
@@ -778,7 +786,7 @@ function MyPosts({ ads, message, onEdit, onDeleteMany }: {
           </dl> : <>
             <div className="mt-4 grid grid-cols-2 gap-3">
               {detail.ad.media.map((item) => item.media.resourceType === "IMAGE" ? (
-                <AdPhoto key={item.mediaId} src={item.media.secureUrl} alt={item.media.altText} width={240} height={280} className="aspect-[4/5] w-full rounded-lg object-cover" />
+                <AdPhoto key={item.mediaId} src={item.media.secureUrl} alt={item.media.altText} width={240} height={280} className="aspect-[4/3] w-full rounded-lg object-cover" />
               ) : item.media.resourceType === "VIDEO" ? (
                 <video key={item.mediaId} src={adMediaUrl(item.media.secureUrl)} controls preload="none" className="col-span-2 max-h-56 w-full rounded-lg" />
               ) : null)}
@@ -1645,7 +1653,7 @@ function AdForm({
   existing: Ad | null;
   busy: boolean;
   message: string;
-  onSubmit: (event: FormEvent<HTMLFormElement>, turnstileToken: string, photos: SelectedPhoto[], photoOrder: string[], coverId: string, videoFile: File | null) => void;
+  onSubmit: (form: HTMLFormElement, turnstileToken: string, photos: SelectedPhoto[], photoOrder: string[], coverId: string, videoFile: File | null, saveDraft: boolean) => void;
   onCancel?: () => void;
 }) {
   const existingStateId = existing?.locations[0]?.city.state.id;
@@ -1694,7 +1702,10 @@ function AdForm({
   const [paymentPreview, setPaymentPreview] = useState(existing?.paymentProofUrl ? adMediaUrl(existing.paymentProofUrl) : "");
   const [formMessage, setFormMessage] = useState("");
   const [turnstileToken, setTurnstileToken] = useState("");
-  const [step, setStep] = useState<1 | 2 | 3 | 4>(1);
+  const [reviewing, setReviewing] = useState(false);
+  const [previewTitle, setPreviewTitle] = useState(existing?.adTitle ?? "");
+  const [previewPrice, setPreviewPrice] = useState(existing?.pricingNotes ?? "");
+  const [descriptionLength, setDescriptionLength] = useState(existing?.fullBio?.length ?? 0);
   const [selectedPlan, setSelectedPlan] = useState<"PRIME" | "VIP" | "HIGHLIGHT">(
     existing?.promotionPlan ?? "PRIME",
   );
@@ -1706,7 +1717,10 @@ function AdForm({
     style: "currency", currency: "INR", maximumFractionDigits: 0,
   }).format(amount);
   const formRef = useRef<HTMLFormElement>(null);
-  const contentRef = useRef<HTMLDivElement>(null);
+  const coverPhoto = selectedPhotos.find((photo) => photo.id === coverId)?.url;
+  const savedCover = existingPhotos.find((photo) => photo.mediaId === coverId && !removedSavedPhotoIds.includes(photo.mediaId));
+  const previewPhoto = coverPhoto ?? (savedCover ? adMediaUrl(savedCover.media.secureUrl) : "");
+  const previewCity = cities.find((city) => city.id === cityId)?.name;
 
   const addPhotos = (files: File[]) => {
     if (files.length + photoOrder.length > 10) {
@@ -1752,7 +1766,9 @@ function AdForm({
     ));
     const invalid = fields.find((field) => !field.checkValidity());
     if (!issue && !invalid) return true;
-    setStep(section);
+    setReviewing(section === 4);
+    const details = (invalid ?? (section === 1 ? form.querySelector('input[name="languages"]') : null))?.closest("details");
+    if (details) details.open = true;
     setFormMessage(issue || "Please complete the required fields in this section.");
     requestAnimationFrame(() => {
       invalid?.scrollIntoView({ behavior: "smooth", block: "center" });
@@ -1761,15 +1777,17 @@ function AdForm({
     return false;
   };
 
-  const goToStep = (nextStep: 1 | 2 | 3 | 4, validateForward = true) => {
-    if (validateForward && nextStep > step && !validateStep(step)) return;
+  const openReview = () => {
+    for (const section of [1, 2, 3] as const) if (!validateStep(section)) return;
     setFormMessage("");
-    setStep(nextStep);
-    if (window.matchMedia("(min-width: 1024px)").matches) {
-      contentRef.current?.scrollTo({ top: 0, behavior: "smooth" });
-    } else {
-      formRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
-    }
+    setReviewing(true);
+    formRef.current?.scrollIntoView({ block: "start", behavior: "smooth" });
+  };
+
+  const saveAsDraft = () => {
+    if (!formRef.current || !validateStep(1) || !validateStep(2)) return;
+    if ((photoOrder.length || videoFile) && !validateStep(3)) return;
+    onSubmit(formRef.current, turnstileToken, selectedPhotos, photoOrder, coverId, videoFile, true);
   };
 
   const selectedServices = useMemo(
@@ -1787,18 +1805,33 @@ function AdForm({
       noValidate
       onSubmit={(event) => {
         event.preventDefault();
+        if (busy) return;
+        if (!reviewing) {
+          openReview();
+          return;
+        }
         for (const section of [1, 2, 3, 4] as const) if (!validateStep(section)) return;
-        onSubmit(event, turnstileToken, selectedPhotos, photoOrder, coverId, videoFile);
+        onSubmit(event.currentTarget, turnstileToken, selectedPhotos, photoOrder, coverId, videoFile, false);
       }}
-      className="grid overflow-hidden rounded-[30px] border border-brand/65 advertiser-auth shadow-[0_28px_90px_rgba(0,0,0,0.48)] lg:grid-cols-[minmax(0,1fr)_240px]"
+      className="advertiser-auth post-ad-composer"
     >
-      <div className="advertiser-form-header border-b px-5 py-4 text-center sm:px-6 sm:py-5 lg:col-span-2">
-        <h2 className="font-display text-2xl font-bold sm:text-3xl">
-          {existing ? "Edit Your Ad" : "Post Your Ad"}
-        </h2>
-        <p className="mt-1 text-sm text-[color:var(--auth-muted)]">
-          Fill in the details to submit your listing for admin approval
-        </p>
+      <header className="post-ad-heading">
+        <div className="flex items-center gap-3">
+          <span className="post-ad-heading-icon"><PlusCircle size={26} /></span>
+          <div>
+            <h1 className="font-display text-3xl font-extrabold tracking-tight">{existing ? "Edit Post" : "Add New Post"}</h1>
+            <p className="text-sm text-muted">Create your listing and reach more people</p>
+          </div>
+        </div>
+        <nav aria-label="Post sections" className="post-ad-progress">
+          <button type="button" aria-current={!reviewing ? "step" : undefined} onClick={() => setReviewing(false)}><span>1</span>Post Details</button>
+          <button type="button" onClick={() => { setReviewing(false); requestAnimationFrame(() => document.getElementById("post-ad-media")?.scrollIntoView({ block: "start", behavior: "smooth" })); }}><span>2</span>Media</button>
+          <a href="#post-ad-plan"><span>3</span>Plan</a>
+          <button type="button" aria-current={reviewing ? "step" : undefined} onClick={openReview}><span>4</span>Review</button>
+        </nav>
+      </header>
+      <div className="post-ad-main min-w-0">
+        <div className="post-ad-card" hidden={reviewing}>
         {existing?.status === "PUBLISHED" && (
           <p className="advertiser-form-warning mt-2 rounded-lg border px-3 py-2 text-sm leading-5">
             Saving changes takes this post offline until an admin approves the update.
@@ -1809,11 +1842,20 @@ function AdForm({
             Categories or locations are not configured yet. An admin needs to publish them before an ad can be submitted.
           </p>
         )}
-      </div>
-      <div ref={contentRef} className="advertiser-form-scroll min-h-0 space-y-8 p-5 sm:p-8">
-        <div data-wizard-step="1" className={step === 1 ? "space-y-8" : "hidden"}>
-          <FormSection title="Basic Information">
-            <label className="sm:col-span-2">
+        <div data-wizard-step="1" className="space-y-4">
+          <FormSection title="Basic Information" icon={FileText}>
+            <LightInput
+              name="adTitle"
+              label="Post Title *"
+              value={previewTitle}
+              onChange={(event) => setPreviewTitle(event.target.value)}
+              minLength={5}
+              maxLength={100}
+              required
+              placeholder="e.g. Premium independent listing in Mumbai"
+              wrapperClass="sm:col-span-2"
+            />
+            <label>
               <LightLabel>Category *</LightLabel>
               <select
                 name="categoryId"
@@ -1845,24 +1887,32 @@ function AdForm({
                 <option value="AGENCY">Agency</option>
               </select>
             </label>
-          </FormSection>
-
-          <div className="advertiser-safety-note rounded-xl border p-4 text-sm leading-6">
-            <strong>Please note — prohibited:</strong> minors, coercion, trafficking, stolen media,
-            abusive language, third-party contact details, explicit photos or unlawful services.
-          </div>
-
-          <FormSection title="Ad Details">
-            <LightInput
-              name="adTitle"
-              label="Ad Title *"
-              defaultValue={existing?.adTitle}
-              minLength={5}
-              maxLength={100}
+            <LightTextArea
+              name="fullBio"
+              label="Description *"
+              defaultValue={existing?.fullBio}
+              minLength={50}
+              maxLength={10000}
+              rows={4}
+              onChange={(event) => setDescriptionLength(event.target.value.length)}
               required
-              placeholder="e.g. Premium independent listing in Mumbai"
+              wrapperClass="sm:col-span-2"
+              placeholder="Describe your advertisement, availability, boundaries and relevant details"
+            />
+            <p className="-mt-2 text-right text-xs text-muted sm:col-span-2">{descriptionLength} / 10,000</p>
+            <LightInput
+              name="pricingNotes"
+              label="Price (Optional)"
+              value={previewPrice}
+              onChange={(event) => setPreviewPrice(event.target.value)}
+              placeholder="e.g. 2,000"
               wrapperClass="sm:col-span-2"
             />
+          </FormSection>
+
+          <details className="post-ad-more">
+            <summary>Profile, languages and availability</summary>
+          <FormSection title="Ad Details">
             <LightInput
               name="displayName"
               label="Display Name *"
@@ -1887,23 +1937,6 @@ function AdForm({
               maxLength={500}
               rows={3}
               required
-              wrapperClass="sm:col-span-2"
-            />
-            <LightTextArea
-              name="fullBio"
-              label="Description *"
-              defaultValue={existing?.fullBio}
-              minLength={50}
-              maxLength={10000}
-              rows={7}
-              required
-              wrapperClass="sm:col-span-2"
-              placeholder="Describe your advertisement, availability, boundaries and relevant details"
-            />
-            <LightInput
-              name="pricingNotes"
-              label="Rates / Pricing Notes"
-              defaultValue={existing?.pricingNotes}
               wrapperClass="sm:col-span-2"
             />
           </FormSection>
@@ -2042,20 +2075,10 @@ function AdForm({
             </div>
           </FormSection>
 
-          {formMessage ? <LightNotice>{formMessage}</LightNotice> : null}
-
-          <div className="flex justify-end border-t border-[#d64f7b]/25 pt-6">
-            <button
-              type="button"
-              onClick={() => goToStep(2)}
-              className="rust-button flex min-h-12 items-center gap-2 px-7"
-            >
-              Continue to location & contact <ChevronRight size={18} />
-            </button>
-          </div>
+          </details>
         </div>
 
-        <div data-wizard-step="2" className={step === 2 ? "space-y-8" : "hidden"}>
+        <div data-wizard-step="2" className="space-y-4">
           <FormSection title="Location">
             <label>
               <LightLabel>Country</LightLabel>
@@ -2148,27 +2171,21 @@ function AdForm({
             </label>
           </FormSection>
 
-          {formMessage ? <LightNotice>{formMessage}</LightNotice> : null}
-          <div className="flex flex-wrap justify-between gap-3 border-t border-[#d64f7b]/25 pt-6">
-            <button type="button" onClick={() => goToStep(1)} className={darkOutlineButtonClass}><ChevronLeft size={18} /> Back</button>
-            <button type="button" onClick={() => goToStep(3)} className="rust-button flex min-h-12 items-center gap-2 px-7">Continue to photos <ChevronRight size={18} /></button>
-          </div>
         </div>
 
-        <div data-wizard-step="3" className={step === 3 ? "space-y-8" : "hidden"}>
-          <FormSection title="Photos & Videos">
-            <div className="sm:col-span-2">
+        <div data-wizard-step="3" id="post-ad-media" className="scroll-mt-28 space-y-4">
+          <FormSection title="Photos & Videos" icon={ImagePlus}>
+            <div className="post-ad-media-grid sm:col-span-2">
               <label onDragOver={(event) => event.preventDefault()} onDrop={(event) => { event.preventDefault(); addPhotos(Array.from(event.dataTransfer.files)); }}
-                className="advertiser-dropzone block cursor-pointer rounded-2xl border border-dashed p-8 text-center transition">
+                className="advertiser-dropzone block cursor-pointer rounded-xl border border-dashed p-4 text-center transition">
                 <Upload className="mx-auto" size={30} aria-hidden="true" />
-                <span className="mt-2 block font-bold text-brand">Click to upload or drag and drop photos</span>
+                <span className="mt-2 block font-bold">Upload Photos</span><span className="block text-xs text-muted">or drag and drop</span>
                 <span className="mt-1 block text-xs text-muted">JPG, PNG or WebP; up to 5 MB each; 1 to 10 photos</span>
                 <input type="file" accept="image/jpeg,image/png,image/webp" multiple className="sr-only"
                   onChange={(event) => { addPhotos(Array.from(event.target.files ?? [])); event.target.value = ""; }} />
               </label>
-            </div>
             {photoOrder.length > 0 && (
-              <div className="grid grid-cols-2 gap-3 sm:col-span-2 sm:grid-cols-3 xl:grid-cols-4">
+              <div className="post-ad-thumbnails">
                 {photoOrder.map((id, index) => {
                   const saved = existingPhotos.find((item) => item.mediaId === id && !removedSavedPhotoIds.includes(id));
                   const selected = selectedPhotos.find((item) => item.id === id);
@@ -2203,6 +2220,7 @@ function AdForm({
                 })}
               </div>
             )}
+            </div>
             <div className="sm:col-span-2">
               <LightLabel>Video (optional, MP4 or WebM, max 50 MB)</LightLabel>
               {existingVideo && <p className="mt-2 text-xs text-muted">A video is already attached to this ad.</p>}
@@ -2221,6 +2239,8 @@ function AdForm({
             <p className="text-xs leading-5 text-muted sm:col-span-2">Photos are compressed and stored in Cloudflare R2. All media is subject to admin moderation.</p>
           </FormSection>
 
+          <h2 className="flex items-center gap-2 text-lg font-extrabold"><ShieldCheck size={21} className="text-brand" /> Verification &amp; Consent</h2>
+          <label className="flex items-center gap-2 text-sm"><input type="checkbox" name="adultConfirmed" required className="size-4 accent-[var(--theme-red)]" /> I confirm I am 18 years or older.</label>
           <label className="advertiser-consent-box flex gap-3 rounded-xl border p-4 text-sm leading-6">
             <input type="checkbox" name="mediaConsentConfirmed" required className="mt-1 size-4 accent-[#b64131]" />
             <span>
@@ -2229,71 +2249,24 @@ function AdForm({
               confirm I own or license every photo and video.
             </span>
           </label>
-          {formMessage ? <LightNotice>{formMessage}</LightNotice> : null}
-          <div className="flex flex-wrap justify-between gap-3 border-t border-[#d64f7b]/25 pt-6">
-            <button type="button" onClick={() => goToStep(2)} className={darkOutlineButtonClass}>
-              <ChevronLeft size={18} /> Back
-            </button>
-            <button
-              type="button"
-              onClick={() => goToStep(4)}
-              className="rust-button flex min-h-12 items-center gap-2 px-7"
-            >
-              Continue to payment <ChevronRight size={18} />
-            </button>
-          </div>
+        </div>
         </div>
 
-        <div data-wizard-step="4" className={step === 4 ? "space-y-8" : "hidden"}>
-          <section className="rounded-3xl border border-brand/65 bg-surface p-5 text-paper shadow-xl sm:p-7">
-            <div className="flex items-start gap-3">
-              <span className="grid size-11 shrink-0 place-items-center rounded-2xl bg-brand">
-                <Crown size={22} />
-              </span>
-              <div>
-                <h3 className="font-display text-2xl font-bold">Choose promotion</h3>
-                <p className="mt-1 text-sm leading-6 text-muted">
-                  Review the price, duration and daily window before paying.
-                </p>
-              </div>
-            </div>
-            <div className="mt-6 grid gap-3 md:grid-cols-3">
-              {!planSettings && <p role="status">Promotion plans are unavailable. Refresh to try again.</p>}
-              {planSettings && planCards.map((plan) => {
-                const terms = planSettings[plan.id];
-                const Icon = plan.icon;
-                const active = selectedPlan === plan.id;
-                return (
-                  <label
-                    key={plan.id}
-                    className={`advertiser-plan-card cursor-pointer rounded-2xl border p-4 transition ${active ? "is-active" : ""}`}
-                  >
-                    <input
-                      type="radio"
-                      name="promotionPlan"
-                      value={plan.id}
-                      required
-                      checked={active}
-                      onChange={() => setSelectedPlan(plan.id)}
-                      className="sr-only"
-                    />
-                    <span className="flex items-center justify-between gap-3">
-                      <span className="grid size-9 place-items-center rounded-xl bg-[var(--auth-subtle)] text-brand">
-                        <Icon size={18} />
-                      </span>
-                      {active ? <Check size={18} className="text-emerald-400" /> : null}
-                    </span>
-                    <strong className="mt-4 block text-lg">{plan.name}</strong>
-                    <span className="mt-1 block text-2xl font-black text-brand">
-                      {formatPrice(terms.amount)}
-                    </span>
-                    <span className="mt-2 block text-xs text-muted">{terms.durationDays} {terms.durationDays === 1 ? "day" : "days"} &middot; {terms.window}</span>
-                  </label>
-                );
-              })}
-            </div>
-          </section>
+        {!reviewing && <>
+          {formMessage && <LightNotice>{formMessage}</LightNotice>}
+          {message && <LightNotice>{message}</LightNotice>}
+          <div className="post-ad-card post-ad-actions">
+            {(!existing || existing.status === "DRAFT") && <button type="button" onClick={saveAsDraft} disabled={busy} className={darkOutlineButtonClass}><Save size={18} /> Save as Draft</button>}
+            {onCancel && <button type="button" onClick={onCancel} className={darkOutlineButtonClass}>Cancel</button>}
+            <button type="button" onClick={openReview} disabled={busy} className="rust-button flex min-h-11 items-center justify-center gap-2 px-5">Review &amp; Continue <ArrowRight size={18} /></button>
+          </div>
+        </>}
 
+        <div data-wizard-step="4" hidden={!reviewing} className="space-y-4">
+          <section className="post-ad-card">
+            <h2 className="text-xl font-extrabold">Review and submit</h2>
+            <p className="mt-2 text-sm text-muted">{previewTitle} ? {previewCity} ? {photoOrder.length} {photoOrder.length === 1 ? "photo" : "photos"}</p>
+          </section>
           <section className="advertiser-payment-panel grid gap-5 rounded-3xl border p-5 shadow-lg sm:p-7 md:grid-cols-[260px_1fr]">
             <div className="advertiser-dropzone flex min-h-64 items-center justify-center rounded-2xl border border-dashed p-4 text-center">
               {paymentQrUrl ? (
@@ -2389,7 +2362,7 @@ function AdForm({
           {formMessage ? <LightNotice>{formMessage}</LightNotice> : null}
           {message ? <LightNotice>{message}</LightNotice> : null}
           <div className="flex flex-wrap justify-between gap-3 border-t border-[#d64f7b]/25 pt-6">
-            <button type="button" onClick={() => goToStep(3)} className={darkOutlineButtonClass}>
+            <button type="button" onClick={() => setReviewing(false)} className={darkOutlineButtonClass}>
               <ChevronLeft size={18} /> Back
             </button>
             <button disabled={busy} className="rust-button min-h-12 px-8 disabled:opacity-60">
@@ -2403,29 +2376,44 @@ function AdForm({
           </div>
         </div>
       </div>
-      <aside className="advertiser-steps-sidebar border-t border-[#d64f7b]/30 bg-surface p-4 lg:border-l lg:border-t-0 lg:p-5" aria-label="Post ad steps">
-        <div>
-          <p className="mb-4 text-xs font-bold uppercase tracking-widest text-brand">Your listing</p>
-          <ol className="grid gap-2 sm:grid-cols-2 lg:grid-cols-1">
-            {([
-              [1, "Basic Information"],
-              [2, "Location & Contact"],
-              [3, "Photos & Videos"],
-              [4, "Payment & Submit"],
-            ] as const).map(([number, label]) => (
-              <li key={number}>
-                <button type="button" onClick={() => goToStep(number, false)} aria-current={step === number ? "step" : undefined}
-                  className={`flex w-full items-center gap-3 rounded-xl border px-3 py-3 text-left text-sm font-semibold transition ${step === number ? "border-brand bg-brand/15 text-paper" : "border-[var(--theme-outline)] text-muted hover:border-brand/50 hover:text-paper"}`}>
-                  <span className={`grid size-7 shrink-0 place-items-center rounded-full text-xs font-bold ${step === number ? "bg-brand text-white" : "bg-black/20"}`}>
-                    {number}
-                  </span>
-                  {label}
-                </button>
-              </li>
-            ))}
-          </ol>
-          <p className="mt-5 text-xs leading-5 text-muted">Complete each section before submitting your ad for review.</p>
-        </div>
+      <aside className="post-ad-aside min-w-0" aria-label="Listing guidance and preview">
+        <section className="post-ad-card post-ad-guidelines">
+          <h2><Info size={22} /> Post Guidelines</h2>
+          <ul>
+            {["Use clear and recent photos.", "Write a genuine and detailed description.", "Provide accurate location and availability.", "Follow our content and legal policies."].map((line) =>
+              <li key={line}><Check size={17} />{line}</li>)}
+          </ul>
+        </section>
+        <section className="post-ad-card">
+          <h2><Eye size={22} /> Post Preview</h2>
+          <div className="post-ad-preview">
+            {previewPhoto ? <AdPhoto src={previewPhoto} alt="Selected cover photo" width={380} height={280} className="h-[clamp(190px,24vw,280px)] w-full bg-[var(--theme-background)] object-contain" />
+              : <div className="post-ad-preview-empty"><ImagePlus size={28} /> Upload a photo to preview your post</div>}
+            <div className="space-y-1 p-3">
+              <p className="break-words text-sm font-bold">{previewTitle.trim() || "Your Post Title"}</p>
+              <div className="flex flex-wrap justify-between gap-1 text-sm">
+                <span className="flex items-center gap-1 text-muted"><MapPin size={15} className="text-brand" />{previewCity || "Select a city"}</span>
+                {previewPrice.trim() && <strong className="break-all text-brand">{/^\d[\d,.]*$/.test(previewPrice.trim()) ? "?" : ""}{previewPrice.trim()}</strong>}
+              </div>
+            </div>
+          </div>
+        </section>
+        <section id="post-ad-plan" className="post-ad-card scroll-mt-28">
+          <h2><Layers size={22} /> Choose Promotion Plan</h2>
+          {!planSettings ? <p role="status" className="text-sm text-muted">Promotion plans are unavailable.</p> : planCards.map((plan) => {
+            const terms = planSettings[plan.id];
+            const Icon = plan.icon;
+            return <label key={plan.id} className={"post-ad-plan-option" + (selectedPlan === plan.id ? " is-active" : "")}>
+              <input type="radio" name="promotionPlan" value={plan.id} checked={selectedPlan === plan.id}
+                onChange={() => setSelectedPlan(plan.id)} className="size-4 shrink-0 accent-[var(--theme-red)]" />
+              <span className="min-w-0">
+                <strong className="flex items-center gap-1"><Icon size={16} className="text-brand" />{plan.name}</strong>
+                <small className="text-muted">{terms.window}</small>
+              </span>
+              <span className="post-ad-price">{formatPrice(terms.amount)} / {terms.durationDays}d</span>
+            </label>;
+          })}
+        </section>
       </aside>
       {cropId && selectedPhotos.find((photo) => photo.id === cropId) && (
         <PhotoCropEditor key={cropId} file={selectedPhotos.find((photo) => photo.id === cropId)!.file}
@@ -2443,11 +2431,11 @@ function AdForm({
   );
 }
 
-function FormSection({ title, children }: { title: string; children: React.ReactNode }) {
+function FormSection({ title, icon: Icon, children }: { title: string; icon?: typeof FileText; children: React.ReactNode }) {
   return (
     <fieldset className="grid gap-5 border-t border-[#d64f7b]/25 pt-6 sm:grid-cols-2">
-      <legend className="mb-5 block w-full text-sm font-bold uppercase tracking-[0.08em] text-brand">
-        {title}
+      <legend className="mb-3 flex w-full items-center gap-2 text-lg font-extrabold">
+        {Icon && <Icon size={21} className="text-brand" />}{title}
       </legend>
       {children}
     </fieldset>

@@ -1,4 +1,5 @@
 import Link from "next/link";
+import { AdminCampaigns, type Campaign } from "@/components/admin-campaigns";
 import { AdminPosts, type PostsWorkspaceData } from "@/components/admin-posts";
 import { notFound } from "next/navigation";
 import { AdminModule } from "@/components/admin-module";
@@ -19,8 +20,7 @@ const modules = [
 ] as const;
 type ModuleName = (typeof modules)[number];
 
-const moduleCopy: Record<ModuleName, { title: string; description: string }> = {
-  campaigns: { title: "Ads & Campaigns", description: "Review promotion plans, approval and campaign status for submitted posts." },
+const moduleCopy: Record<Exclude<ModuleName, "campaigns">, { title: string; description: string }> = {
   payments: { title: "Payments", description: "Review submitted payment proofs and promotion payment status." },
   profiles: {
     title: "Posts",
@@ -62,15 +62,14 @@ const moduleCopy: Record<ModuleName, { title: string; description: string }> = {
   },
 };
 
-async function loadData(module: ModuleName, postView?: string, postId?: string) {
-  if (module === "profiles" || module === "campaigns" || module === "payments") {
+async function loadData(module: Exclude<ModuleName, "campaigns">, postView?: string, postId?: string) {
+  if (module === "profiles" || module === "payments") {
     const [profiles, locations] = await Promise.all([
       module === "profiles" && postView === "new" ? Promise.resolve([]) : adminApi("/admin/profiles" + (postId ? "?id=" + encodeURIComponent(postId) : "")),
       adminApi("/admin/locations"),
     ]);
     const items = profiles as { promotionPlan?: string; paymentProofUrl?: string; paymentStatus: string }[] | null;
-    const selected = module === "campaigns" ? items?.filter((item) => item.promotionPlan)
-      : module === "payments" ? items?.filter((item) => item.paymentProofUrl || item.paymentStatus === "PENDING" || item.paymentStatus === "VERIFIED")
+    const selected = module === "payments" ? items?.filter((item) => item.paymentProofUrl || item.paymentStatus === "PENDING" || item.paymentStatus === "VERIFIED")
       : items;
     return profiles === null ? null : { profiles: selected, locations };
   }
@@ -102,6 +101,10 @@ export default async function ModulePage({ params, searchParams }: { params: Pro
   if (!modules.includes(requestedModule as ModuleName)) notFound();
   const moduleName = requestedModule as ModuleName;
   const query = await searchParams;
+  if (moduleName === "campaigns") {
+    const posts = await adminApi<Campaign[]>("/admin/profiles");
+    return <AdminCampaigns posts={posts?.filter((post) => post.promotionPlan) ?? null} />;
+  }
   if (moduleName === "profiles" && query.view !== "new" && query.view !== "manage") {
     const keys = ["status", "category", "city", "owner", "from", "to", "q", "page", "size"];
     const filters = Object.fromEntries(keys.flatMap((key) => typeof query[key] === "string" ? [[key, query[key]]] : []));
@@ -131,7 +134,7 @@ export default async function ModulePage({ params, searchParams }: { params: Pro
           {data === null ? "API unavailable" : "API connected"}
         </span>
       </div>
-      <AdminModule module={moduleName === "campaigns" || moduleName === "payments" ? "profiles" : moduleName} initialData={data} blogView={query.view} blogId={query.id} />
+      <AdminModule module={moduleName === "payments" ? "profiles" : moduleName} initialData={data} blogView={query.view} blogId={query.id} />
     </>
   );
 }

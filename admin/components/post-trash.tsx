@@ -6,9 +6,10 @@ import { ConfirmationModal } from "./confirmation-modal";
 type TrashedPost = { id: string; displayName: string; deletedAt: string; expiresAt: string; daysLeft: number };
 type Request = (path: string, method?: string) => Promise<unknown>;
 
-export function ConfirmAction({ label, icon, question, action }: {
+export function ConfirmAction({ label, icon, question, action, buttonClassName }: {
   label: string;
   icon?: React.ReactNode;
+  buttonClassName?: string;
   question: string;
   action: () => Promise<void>;
 }) {
@@ -19,8 +20,8 @@ export function ConfirmAction({ label, icon, question, action }: {
   return (
     <span>
       <button type="button" title={icon ? label : undefined} aria-label={icon ? label : undefined}
-        className={icon ? "admin-dash-trash" : "rounded-lg border px-3 py-2 text-sm font-semibold"}
-        onClick={() => { setError(""); setOpen(true); }}>{icon ?? label}</button>
+        className={buttonClassName ?? (icon ? "admin-dash-trash" : "rounded-lg border px-3 py-2 text-sm font-semibold")}
+        onClick={() => { setError(""); setOpen(true); }}>{icon}{(!icon || buttonClassName) && label}</button>
       <ConfirmationModal open={open} title={label + "?"} message={question} confirmLabel="OK"
         pending={pending} onCancel={() => setOpen(false)} onConfirm={async () => {
           if (lock.current) return;

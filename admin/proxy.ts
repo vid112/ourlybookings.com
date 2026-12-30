@@ -5,7 +5,6 @@ export function proxy(request: NextRequest) {
   const canRefresh = request.cookies.has("ourly_admin_refresh");
   const isLogin = request.nextUrl.pathname === "/login";
   if (!adminSession && !canRefresh && !isLogin) return NextResponse.redirect(new URL("/login", request.url));
-  if (adminSession && isLogin) return NextResponse.redirect(new URL("/dashboard", request.url));
   return NextResponse.next();
 }
 
