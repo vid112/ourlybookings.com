@@ -1,3 +1,4 @@
+import { getPromotionSettings } from "../advertiser/promotion-settings";
 import {
   BadRequestException,
   Body,
@@ -76,8 +77,8 @@ export class PublicController {
 
   @Get("ad-options")
   async adOptions(@Res({ passthrough: true }) response: Response, @Query("locations") locations?: string) {
-    response.setHeader("Cache-Control", "private, max-age=30, must-revalidate");
-    const [countries, categories, services] = await Promise.all([
+    response.setHeader("Cache-Control", "no-store");
+    const [countries, categories, services, promotion] = await Promise.all([
       this.prisma.country.findMany({
         where: { code: "IN" },
         orderBy: { name: "asc" },
@@ -122,11 +123,12 @@ export class PublicController {
         orderBy: { sortOrder: "asc" },
         select: { id: true, name: true, slug: true },
       }),
+      getPromotionSettings(this.prisma),
     ]);
     const parents = categories.filter((category) => !category.parentId);
     const parentIds = new Set(parents.map(({ id }) => id));
     const subcategories = categories.filter(({ parentId }) => parentId && parentIds.has(parentId));
-    return { countries, categories: parents, subcategories, services };
+    return { countries, categories: parents, subcategories, services, promotion };
   }
 
   @Get("categories")

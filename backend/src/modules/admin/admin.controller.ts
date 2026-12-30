@@ -1,7 +1,10 @@
+import { getPromotionSettings, parsePromotionSettings, promotionSettingsKey } from "../advertiser/promotion-settings";
+import { OtpMailerService } from "../auth/otp-mailer.service";
 import { NotificationsService } from "../notifications/notifications.service";
 import { listPostTrash, movePostToTrash, restorePost } from "../../prisma/post-trash";
 import {
   BadRequestException,
+  ServiceUnavailableException,
   Body,
   Controller,
   ConflictException,
@@ -75,6 +78,7 @@ export class AdminController {
     private readonly prisma: PrismaService,
     private readonly images: MediaService,
     private readonly notifications: NotificationsService,
+    private readonly mailer: OtpMailerService,
   ) {}
 
   @Get("dashboard")
@@ -101,6 +105,77 @@ export class AdminController {
       eventsLast24Hours: events,
       publishedCities: cities,
       media,
+    };
+  }
+
+  @Get("dashboard/workspace")
+  async dashboardWorkspace(@Query("days") requestedDays?: string, @Query("q") query?: string) {
+    const days = requestedDays === "7" || requestedDays === "90" ? Number(requestedDays) : 30;
+    const dayMs = 86_400_000;
+    const today = new Date();
+    today.setUTCHours(0, 0, 0, 0);
+    const since = new Date(today.getTime() - (days - 1) * dayMs);
+    const active = { OR: [{ deletedAt: null }, { deletedAt: { isSet: false } }] } as const;
+    const notDeleted = { OR: [...active.OR] };
+    const viewTypes = ["PAGE_VIEW", "PROFILE_VIEW"] as const;
+    const filters = query?.trim().slice(0, 100);
+    const contains = filters ? { contains: filters, mode: "insensitive" as const } : undefined;
+    const recentFilter: Prisma.ProfileWhereInput = contains ? {
+      AND: [notDeleted, { OR: [
+        { displayName: contains }, { adTitle: contains },
+        { owner: { is: { displayName: contains } } },
+        { categories: { some: { category: { is: { name: contains } } } } },
+      ] }],
+    } : notDeleted;
+    const daily = (match: Prisma.InputJsonObject): Prisma.InputJsonObject[] => [
+      { $match: { createdAt: { $gte: { $date: since.toISOString() } }, ...match } },
+      { $group: { _id: { $dateToString: { format: "%Y-%m-%d", date: "$createdAt", timezone: "UTC" } }, count: { $sum: 1 } } },
+    ];
+    const [
+      users, posts, categories, subcategories, views, pending, openReports, attention,
+      activeUsers, newUsers, totalReports, resolvedReports, recent, postDays, viewDays, userDays,
+    ] = await Promise.all([
+      this.prisma.user.count({ where: notDeleted }),
+      this.prisma.profile.count({ where: notDeleted }),
+      this.prisma.category.count({ where: { AND: [notDeleted, { OR: [{ parentId: null }, { parentId: { isSet: false } }] }] } }),
+      this.prisma.category.count({ where: { ...notDeleted, parentId: { not: null, isSet: true } } }),
+      this.prisma.analyticsEvent.count({ where: { type: { in: [...viewTypes] } } }),
+      this.prisma.profile.count({ where: { ...notDeleted, moderationStatus: "PENDING" } }),
+      this.prisma.contentReport.count({ where: { status: { in: ["OPEN", "TRIAGED"] } } }),
+      this.prisma.profile.count({ where: { ...notDeleted, moderationStatus: "CHANGES_REQUESTED" } }),
+      this.prisma.user.count({ where: { ...notDeleted, isActive: true, accountStatus: "ACTIVE" } }),
+      this.prisma.user.count({ where: { ...notDeleted, createdAt: { gte: since } } }),
+      this.prisma.contentReport.count(),
+      this.prisma.contentReport.count({ where: { status: { in: ["ACTIONED", "DISMISSED"] } } }),
+      this.prisma.profile.findMany({
+        where: recentFilter, orderBy: [{ createdAt: "desc" }, { id: "desc" }], take: 5,
+        select: {
+          id: true, slug: true, adTitle: true, displayName: true, status: true, moderationStatus: true, createdAt: true,
+          owner: { select: { displayName: true } },
+          categories: { take: 1, select: { category: { select: { name: true } } } },
+          locations: { take: 1, orderBy: { isPrimary: "desc" }, select: { city: { select: { name: true } } } },
+          media: { take: 1, where: { media: { is: { resourceType: "IMAGE", ...notDeleted } } }, orderBy: { sortOrder: "asc" }, select: { media: { select: { secureUrl: true } } } },
+        },
+      }),
+      this.prisma.profile.aggregateRaw({ pipeline: daily({ deletedAt: null }) }),
+      this.prisma.analyticsEvent.aggregateRaw({ pipeline: daily({ type: { $in: [...viewTypes] } }) }),
+      this.prisma.user.aggregateRaw({ pipeline: daily({ deletedAt: null }) }),
+    ]);
+    const countsByDay = (rows: Prisma.JsonObject) =>
+      new Map((Array.isArray(rows) ? rows as { _id: string; count: number }[] : []).map((row) => [row._id, row.count]));
+    const postCounts = countsByDay(postDays);
+    const viewCounts = countsByDay(viewDays);
+    const userCounts = countsByDay(userDays);
+    const activity = Array.from({ length: days }, (_, index) => {
+      const date = new Date(since.getTime() + index * dayMs).toISOString().slice(0, 10);
+      return { date, posts: postCounts.get(date) ?? 0, views: viewCounts.get(date) ?? 0, users: userCounts.get(date) ?? 0 };
+    });
+    return {
+      totals: { users, posts, categories, subcategories, views },
+      moderation: { pending, openReports, attention },
+      platform: { activeUsers, newUsers, totalReports, resolvedReports },
+      activity,
+      recent,
     };
   }
 
@@ -252,10 +327,85 @@ export class AdminController {
     return updated;
   }
 
+  @Get("posts/workspace")
+  async postsWorkspace(@Query() query: Record<string, string>) {
+    const active: Prisma.ProfileWhereInput = { OR: [{ deletedAt: null }, { deletedAt: { isSet: false } }] };
+    const filters: Record<string, Prisma.ProfileWhereInput> = {
+      published: { status: "PUBLISHED" },
+      pending: { status: { notIn: ["PUBLISHED", "ARCHIVED"] }, moderationStatus: "PENDING" },
+      rejected: { status: { notIn: ["PUBLISHED", "ARCHIVED"] }, moderationStatus: "REJECTED" },
+      changes: { status: { notIn: ["PUBLISHED", "ARCHIVED"] }, moderationStatus: "CHANGES_REQUESTED" },
+      archived: { status: "ARCHIVED" },
+      draft: { status: "DRAFT", moderationStatus: "DRAFT" },
+    };
+    const field = (name: string) => typeof query[name] === "string" ? query[name].trim().slice(0, 120) : "";
+    const date = (name: string, end = false) => {
+      const value = field(name);
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) return undefined;
+      const parsed = new Date(value + "T00:00:00Z");
+      if (!Number.isFinite(parsed.valueOf()) || parsed.toISOString().slice(0, 10) !== value) return undefined;
+      return end ? new Date(parsed.valueOf() + 86_400_000) : parsed;
+    };
+    const from = date("from");
+    const to = date("to", true);
+    const category = field("category"), city = field("city"), owner = field("owner");
+    const q = field("q");
+    const contains = { contains: q, mode: "insensitive" as const };
+    const requestedStatus = field("status");
+    const extra = Object.hasOwn(filters, requestedStatus) ? filters[requestedStatus] : undefined;
+    const where: Prisma.ProfileWhereInput = { AND: [active,
+      ...(extra ? [extra] : []),
+      ...(category ? [{ categories: { some: { categoryId: category } } }] : []),
+      ...(city ? [{ locations: { some: { cityId: city } } }] : []),
+      ...(owner ? [{ ownerId: owner }] : []),
+      ...(from || to ? [{ createdAt: { gte: from, lt: to } }] : []),
+      ...(q ? [{ OR: [{ displayName: contains }, { adTitle: contains },
+        { owner: { is: { displayName: contains } } },
+        { categories: { some: { category: { is: { name: contains } } } } },
+      ] }] : []),
+    ] };
+    const size = [10, 25, 50].includes(Number(query.size)) ? Number(query.size) : 10;
+    const requestedPage = Math.max(1, Math.floor(Number(query.page) || 1));
+    const [total, all, published, pending, rejected, archived, categories, cities, owners] = await Promise.all([
+      this.prisma.profile.count({ where }),
+      this.prisma.profile.count({ where: active }),
+      this.prisma.profile.count({ where: { AND: [active, filters.published] } }),
+      this.prisma.profile.count({ where: { AND: [active, filters.pending] } }),
+      this.prisma.profile.count({ where: { AND: [active, filters.rejected] } }),
+      this.prisma.profile.count({ where: { AND: [active, filters.archived] } }),
+      this.prisma.category.findMany({ where: { OR: [{ deletedAt: null }, { deletedAt: { isSet: false } }] }, orderBy: { name: "asc" }, select: { id: true, name: true } }),
+      this.prisma.city.findMany({ where: { profiles: { some: { profile: { is: active } } } }, orderBy: { name: "asc" }, select: { id: true, name: true, state: { select: { name: true } } } }),
+      this.prisma.user.findMany({ where: { profiles: { some: active } }, orderBy: { displayName: "asc" }, select: { id: true, displayName: true } }),
+    ] as const);
+    const pages = Math.max(1, Math.ceil(total / size));
+    const page = Math.min(pages, requestedPage);
+    const posts = await this.prisma.profile.findMany({
+      where, orderBy: [{ createdAt: "desc" }, { id: "desc" }], skip: (page - 1) * size, take: size,
+      select: {
+        id: true, displayName: true, adTitle: true, slug: true, status: true, moderationStatus: true, createdAt: true,
+        shortIntro: true, fullBio: true, promotionPlan: true, promotionAmount: true, promotionDurationDays: true,
+        owner: { select: { id: true, displayName: true } },
+        categories: { select: { category: { select: { id: true, name: true } } } },
+        locations: { orderBy: { isPrimary: "desc" }, select: { city: { select: { name: true, state: { select: { name: true } } } } } },
+        media: { orderBy: { sortOrder: "asc" }, where: { media: { is: { resourceType: { in: ["IMAGE", "VIDEO"] }, OR: [{ deletedAt: null }, { deletedAt: { isSet: false } }] } } },
+          select: { media: { select: { id: true, secureUrl: true, altText: true, resourceType: true } } } },
+      },
+    });
+    const events = posts.length ? await this.prisma.analyticsEvent.groupBy({
+      by: ["profileId"], where: { type: "PROFILE_VIEW", profileId: { in: posts.map((post) => post.id) } }, _count: { _all: true },
+    }) : [];
+    const views = new Map(events.map((event) => [event.profileId, event._count._all]));
+    return {
+      page, pages, size, total, counts: { all, published, pending, rejected, archived },
+      options: { categories, cities: cities.map((item) => ({ id: item.id, name: item.name + ", " + item.state.name })), owners: owners.map((item) => ({ id: item.id, name: item.displayName })) },
+      posts: posts.map((post) => ({ ...post, views: views.get(post.id) ?? 0 })),
+    };
+  }
+
   @Get("profiles")
-  profiles() {
+  profiles(@Query("id") id?: string) {
     return this.prisma.profile.findMany({
-      where: { AND: [{ OR: [{ deletedAt: null }, { deletedAt: { isSet: false } }] }] },
+      where: { id: typeof id === "string" && id ? id : undefined, AND: [{ OR: [{ deletedAt: null }, { deletedAt: { isSet: false } }] }] },
       orderBy: { updatedAt: "desc" },
       take: 200,
       include: {
@@ -264,7 +414,7 @@ export class AdminController {
         media: {
           orderBy: { sortOrder: "asc" },
           take: 1,
-          include: { media: { select: { secureUrl: true, altText: true } } },
+          include: { media: { select: { secureUrl: true, altText: true, resourceType: true } } },
         },
         locations: { where: { isPrimary: true }, include: { city: { include: { state: true } } } },
         owner: { select: { id: true, email: true, displayName: true } },
@@ -403,7 +553,7 @@ export class AdminController {
         throw new BadRequestException("Verify the promotion payment before approval");
       }
       const promotionStartsAt = profile.promotionPlan ? (profile.promotionStartsAt ?? promotionStart()) : null;
-      const promotionEndsAt = promotionStartsAt ? (profile.promotionEndsAt ?? promotionEnd(promotionStartsAt)) : null;
+      const promotionEndsAt = promotionStartsAt ? (profile.promotionEndsAt ?? promotionEnd(promotionStartsAt, profile.promotionDurationDays)) : null;
       await this.prisma.$transaction([
         this.prisma.verificationRecord.upsert({
           where: { profileId: id },
@@ -544,29 +694,47 @@ export class AdminController {
   async sendUserNotification(@Param("id") id: string, @Body() dto: SendPostNotificationDto) {
     const recipient = await this.prisma.user.findFirst({
       where: { ...notificationRecipient, id },
-      select: { id: true },
+      select: { id: true, email: true },
     });
     if (!recipient) throw new NotFoundException("Post Ad user was not found");
-    return this.sendNotification(recipient.id, "Message from Ourly Bookings", dto.message, "/account");
+    return this.sendNotification(recipient, "Message from Ourly Bookings", dto, "/account");
   }
 
   @Post("profiles/:id/notifications")
   async sendPostNotification(@Param("id") id: string, @Body() dto: SendPostNotificationDto) {
-    const profile = await this.prisma.profile.findFirst({
-      where: { id, OR: [{ deletedAt: null }, { deletedAt: { isSet: false } }] },
-      select: { ownerId: true },
-    });
-    if (!profile?.ownerId) throw new NotFoundException("Post owner was not found");
-    return this.sendNotification(profile.ownerId, "Message about your post", dto.message, "/account?view=posts");
+    const owner = await this.postNotificationRecipient(id);
+    return this.sendNotification(owner, "Message about your post", dto, "/account?view=posts");
   }
 
-  private async sendNotification(userId: string, title: string, text: string, href: string) {
-    const message = text.trim();
+  @Get("profiles/:id/notification-recipient")
+  async postNotificationRecipient(@Param("id") id: string) {
+    const profile = await this.prisma.profile.findFirst({
+      where: { id, OR: [{ deletedAt: null }, { deletedAt: { isSet: false } }] },
+      select: { owner: { select: { id: true, displayName: true, email: true } } },
+    });
+    if (!profile?.owner) throw new NotFoundException("Post owner was not found");
+    return profile.owner;
+  }
+
+  private async sendNotification(recipient: { id: string; email: string }, title: string, dto: SendPostNotificationDto, href: string) {
+    const message = dto.message.trim();
     if (!message) throw new BadRequestException("Enter a notification message");
-    const audience = "advertiser:" + userId;
-    await this.prisma.notification.create({ data: { audience, title, message, href } });
-    this.notifications.publish(audience);
-    return { sent: true };
+    const channel = dto.channel ?? "website";
+    const websiteSent = channel !== "email";
+    if (websiteSent) {
+      const audience = "advertiser:" + recipient.id;
+      await this.prisma.notification.create({ data: { audience, title, message, href } });
+      this.notifications.publish(audience);
+    }
+    if (channel !== "website") {
+      try {
+        await this.mailer.sendNotification(recipient.email, title, message);
+      } catch {
+        if (websiteSent) return { sent: false, websiteSent: true, emailSent: false };
+        throw new ServiceUnavailableException("Email could not be sent. Please try again.");
+      }
+    }
+    return { sent: true, websiteSent, emailSent: channel !== "website" };
   }
 
   @Patch("profiles/:id/rank")
@@ -917,6 +1085,24 @@ export class AdminController {
     return { since, total, byType, topProfiles };
   }
 
+  @Get("promotion-plans")
+  @Roles("Super Admin", "Admin")
+  promotionPlans() {
+    return getPromotionSettings(this.prisma);
+  }
+
+  @Put("promotion-plans")
+  @Roles("Super Admin", "Admin")
+  async updatePromotionPlans(@Body() body: UpdateSettingDto) {
+    const value = parsePromotionSettings(body.value);
+    await this.prisma.siteSetting.upsert({
+      where: { key: promotionSettingsKey },
+      create: { key: promotionSettingsKey, value },
+      update: { value },
+    });
+    return value;
+  }
+
   @Get("settings")
   settings() {
     return this.prisma.siteSetting.findMany({ orderBy: { key: "asc" } });
@@ -925,6 +1111,7 @@ export class AdminController {
   @Put("settings/:key")
   async updateSetting(@Param("key") key: string, @Body() dto: UpdateSettingDto) {
     const normalizedKey = normalizeSlug(key).replace(/-/g, ".");
+    if (normalizedKey === promotionSettingsKey) throw new BadRequestException("Use the promotion plans settings");
     let value: Prisma.InputJsonValue = dto.value as Prisma.InputJsonValue;
     if (normalizedKey === "home.banner") {
       const imageUrl = dto.value.imageUrl;
@@ -968,6 +1155,6 @@ function promotionStart() {
   return new Date();
 }
 
-function promotionEnd(start: Date) {
-  return new Date(start.getTime() + 3 * 24 * 60 * 60 * 1000);
+function promotionEnd(start: Date, days: number) {
+  return new Date(start.getTime() + days * 24 * 60 * 60 * 1000);
 }

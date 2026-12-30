@@ -12,6 +12,7 @@ import {
 import Image from "next/image";
 import Link from "next/link";
 import { notFound } from "next/navigation";
+import { ProfileViewTracker } from "@/components/blog-view-tracker";
 import { Breadcrumbs } from "@/components/breadcrumbs";
 import { ProfileContactActions } from "@/components/profile-contact-actions";
 import { demoProfiles } from "@/data/india";
@@ -42,6 +43,7 @@ export default async function ProfilePage({ params }: ProfilePageProps) {
   if (!profile) notFound();
   return (
     <div className="profile-page-shell py-4 sm:py-12 lg:py-20">
+      {!profile.isDemo && profile.id && <ProfileViewTracker slug={profile.slug} profileId={profile.id} />}
       <div className="site-container">
         <Breadcrumbs
           items={[

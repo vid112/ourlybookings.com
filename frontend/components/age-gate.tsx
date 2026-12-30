@@ -1,5 +1,7 @@
 "use client";
 
+import { Ban, Cookie } from "lucide-react";
+import styles from "./age-gate.module.css";
 import { usePathname } from "next/navigation";
 import { useEffect, useRef, useSyncExternalStore } from "react";
 
@@ -75,7 +77,7 @@ export function AgeGate({ children }: { children: React.ReactNode }) {
     <>
       <div inert={blocked}>{children}</div>
       {blocked && (
-        <div className="fixed inset-0 z-[200] grid place-items-center overflow-y-auto bg-black/65 p-4 backdrop-blur-[6px]">
+        <div className={styles.overlay}>
           <div
             ref={dialog}
             role="dialog"
@@ -83,24 +85,29 @@ export function AgeGate({ children }: { children: React.ReactNode }) {
             aria-labelledby="consent-title"
             aria-describedby="consent-description"
             tabIndex={-1}
-            className="w-full max-w-[560px] rounded-[22px] border border-white/20 bg-gradient-to-br from-[var(--theme-red)] via-[#9e284d] to-[#471b38] px-6 py-7 text-center text-white shadow-2xl outline-none sm:px-[35px] sm:py-9"
+            className={styles.dialog}
           >
-            <h2 id="consent-title" className="text-2xl font-extrabold sm:text-3xl">🚫 Age Confirmation</h2>
-            <p id="consent-description" className="mt-6 text-base leading-[1.65] text-white sm:text-lg">
-              This website contains content intended exclusively for adults. Access is restricted to individuals who are 18 years of age or older (or the minimum legal age in their jurisdiction).
-            </p>
-            <p className="mt-6 border-t border-white/30 pt-6 text-base leading-[1.65] text-white sm:text-lg">By selecting “Enter,” you acknowledge that you meet the legal age requirement and choose to proceed voluntarily and responsibly.</p>
-            <div className="mt-8 grid gap-3 sm:grid-cols-2 sm:gap-4">
-              <button type="button" onClick={acceptAge} className="rounded-xl bg-white px-5 py-4 text-lg font-bold text-[#7e2141] transition hover:bg-white/90">I am 18+ Enter</button>
-              <a href="https://www.google.com/" className="rounded-xl border border-white/35 bg-black/20 px-5 py-4 text-center text-lg font-bold text-white transition hover:bg-black/30">Exit</a>
+            <div>
+              <Ban className={styles.icon} strokeWidth={2.7} aria-hidden="true" />
+              <h2 id="consent-title" className={styles.title}>Age <span>Confirmation</span></h2>
+              <p id="consent-description" className={styles.copy}>
+                This website contains content intended exclusively for adults. Access is restricted to individuals who are 18 years of age or older (or the minimum legal age in their jurisdiction).
+              </p>
+              <div className={styles.divider} aria-hidden="true" />
+              <p className={styles.copy}>By selecting &ldquo;Enter,&rdquo; you acknowledge that you meet the legal age requirement and choose to proceed voluntarily and responsibly.</p>
+              <div className={styles.actions}>
+                <button type="button" onClick={acceptAge} className={styles.enter}>I am 18+ Enter</button>
+                <a href="https://www.google.com/" className={styles.exit}>Exit</a>
+              </div>
             </div>
           </div>
         </div>
       )}
       {showCookieNotice && (
-        <aside aria-label="Cookie notice" className="fixed bottom-4 right-4 z-[190] w-[min(22rem,calc(100vw-2rem))] rounded-xl border border-white/20 bg-gradient-to-r from-[#392158] to-[#25203e] p-3 text-white shadow-xl sm:bottom-6 sm:right-6">
-          <p className="text-xs leading-5">We use cookies to ensure secure access and improve your experience.</p>
-          <button type="button" onClick={() => saveCookieChoice("accepted")} className="mt-2 rounded-lg bg-[var(--theme-red)] px-4 py-1.5 text-xs font-semibold text-white transition hover:bg-[var(--theme-red-hover)]">Accept</button>
+        <aside aria-label="Cookie notice" className={styles.cookieNotice}>
+          <span className={styles.cookieIcon} aria-hidden="true"><Cookie strokeWidth={1.8} /></span>
+          <p className={styles.cookieCopy}>We use cookies to ensure secure access and improve your experience.</p>
+          <button type="button" onClick={() => saveCookieChoice("accepted")} className={styles.cookieAccept}>Accept</button>
         </aside>
       )}
     </>

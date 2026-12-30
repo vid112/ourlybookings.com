@@ -11,6 +11,6 @@ import { TurnstileService } from "./turnstile.service";
   imports: [JwtModule.register({})],
   controllers: [AuthController],
   providers: [AuthService, AdminAuthGuard, AuthGuard, RolesGuard, OtpMailerService, TurnstileService],
-  exports: [AuthService, AdminAuthGuard, AuthGuard, RolesGuard, JwtModule, TurnstileService],
+  exports: [OtpMailerService, AuthService, AdminAuthGuard, AuthGuard, RolesGuard, JwtModule, TurnstileService],
 })
 export class AuthModule {}

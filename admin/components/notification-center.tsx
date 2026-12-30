@@ -94,24 +94,24 @@ export function NotificationCenter({ scope }: { scope: "admin" | "advertiser" })
   }, [scope]);
 
   return (
-    <div className="relative z-20 inline-block">
+    <div className="admin-inbox">
       <button type="button" aria-expanded={open} aria-label={unread ? `Notifications (${unread} new)` : "Notifications"}
         title="Notifications"
-        className="relative inline-flex size-11 items-center justify-center rounded-xl border border-current/15 bg-surface"
+        className="admin-inbox-trigger"
         onClick={() => { setOpen(!open); setUnread(0); setLatest(undefined); }}>
         <Bell size={20} aria-hidden="true" />
         {unread > 0 && <span aria-hidden="true" className="absolute -right-1 -top-1 min-w-5 rounded-full bg-brand px-1 text-xs font-bold leading-5 text-white">{unread}</span>}
       </button>
       {!open && latest && (
-        <div role="status" className="absolute right-0 mt-2 w-[min(19rem,calc(100vw-5.5rem))] rounded-xl border border-current/15 bg-surface-2 p-3 shadow-xl">
+        <div role="status" className="admin-inbox-panel">
           <a href={latest.href} className="block text-sm">
             <strong className="block">{latest.title}</strong>
-            <span className="block break-words text-muted">{latest.message}</span>
+            <span className="admin-inbox-muted block break-words">{latest.message}</span>
           </a>
         </div>
       )}
       {open && (
-        <section aria-label="Notifications" className="absolute right-0 mt-2 w-[min(19rem,calc(100vw-5.5rem))] rounded-xl border border-current/15 bg-surface-2 p-3 shadow-xl">
+        <section aria-label="Notifications" className="admin-inbox-panel">
           <h2 className="mb-2 text-sm font-bold">Notifications</h2>
           {permission === "default" && (
             <button type="button" className="rounded-lg bg-brand px-3 py-2 text-sm font-bold text-white"
@@ -119,13 +119,13 @@ export function NotificationCenter({ scope }: { scope: "admin" | "advertiser" })
               Allow browser notifications
             </button>
           )}
-          {permission === "denied" && <p className="text-xs text-muted">Allow notifications in your browser site settings.</p>}
+          {permission === "denied" && <p className="admin-inbox-muted text-xs">Allow notifications in your browser site settings.</p>}
           <div className="mt-2 max-h-80 overflow-auto">
-            {!notices.length && <p className="p-2 text-sm text-muted">{connected ? "No notifications yet." : "Connecting to notifications..."}</p>}
+            {!notices.length && <p className="admin-inbox-muted p-2 text-sm">{connected ? "No notifications yet." : "Connecting to notifications..."}</p>}
             {notices.map((item) => (
-              <a key={item.id} href={item.href} className="block rounded-lg p-2 text-sm hover:bg-surface">
+              <a key={item.id} href={item.href} className="admin-inbox-item block rounded-lg p-2 text-sm">
                 <span className="block font-bold">{item.title}</span>
-                <span className="block break-words text-muted">{item.message}</span>
+                <span className="admin-inbox-muted block break-words">{item.message}</span>
               </a>
             ))}
           </div>

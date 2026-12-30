@@ -1,3 +1,5 @@
+import Link from "next/link";
+import { AdminPosts, type PostsWorkspaceData } from "@/components/admin-posts";
 import { notFound } from "next/navigation";
 import { AdminModule } from "@/components/admin-module";
 import { adminApi } from "@/lib/api";
@@ -60,10 +62,10 @@ const moduleCopy: Record<ModuleName, { title: string; description: string }> = {
   },
 };
 
-async function loadData(module: ModuleName) {
+async function loadData(module: ModuleName, postView?: string, postId?: string) {
   if (module === "profiles" || module === "campaigns" || module === "payments") {
     const [profiles, locations] = await Promise.all([
-      adminApi("/admin/profiles"),
+      module === "profiles" && postView === "new" ? Promise.resolve([]) : adminApi("/admin/profiles" + (postId ? "?id=" + encodeURIComponent(postId) : "")),
       adminApi("/admin/locations"),
     ]);
     const items = profiles as { promotionPlan?: string; paymentProofUrl?: string; paymentStatus: string }[] | null;
@@ -95,16 +97,25 @@ export function generateStaticParams() {
   return modules.map((module) => ({ module }));
 }
 
-export default async function ModulePage({ params, searchParams }: { params: Promise<{ module: string }>; searchParams: Promise<{ view?: string; id?: string }> }) {
+export default async function ModulePage({ params, searchParams }: { params: Promise<{ module: string }>; searchParams: Promise<Record<string, string | undefined>> }) {
   const { module: requestedModule } = await params;
   if (!modules.includes(requestedModule as ModuleName)) notFound();
   const moduleName = requestedModule as ModuleName;
   const query = await searchParams;
-  const data = await loadData(moduleName);
+  if (moduleName === "profiles" && query.view !== "new" && query.view !== "manage") {
+    const keys = ["status", "category", "city", "owner", "from", "to", "q", "page", "size"];
+    const filters = Object.fromEntries(keys.flatMap((key) => typeof query[key] === "string" ? [[key, query[key]]] : []));
+    const params = new URLSearchParams(filters);
+    const workspace = await adminApi<PostsWorkspaceData>("/admin/posts/workspace?" + params);
+    return <AdminPosts key={params.toString()} data={workspace} filters={filters} />;
+  }
+  const data = await loadData(moduleName, query.view, moduleName === "profiles" ? query.id : undefined);
+  if (moduleName === "categories") return <AdminModule module="categories" initialData={data} categoryView={query.view} categoryParent={query.parent} />;
   const copy = moduleCopy[moduleName];
-  const title = moduleName === "blog" ? query.view === "new" ? "New Blog" : query.view === "edit" ? "Edit Blog" : "Blogs" : copy.title;
+  const title = moduleName === "profiles" ? (query.view === "new" ? "Add Post" : "Manage Post") : moduleName === "blog" ? query.view === "new" ? "New Blog" : query.view === "edit" ? "Edit Blog" : "Blogs" : copy.title;
   return (
     <>
+      {moduleName === "profiles" && <Link href="/profiles" className="text-sm font-semibold text-brand">Back to Posts</Link>}
       <div className="flex flex-wrap items-end justify-between gap-5">
         <div>
           <h1 className="mt-3 text-4xl font-bold tracking-[-0.05em]">{title}</h1>

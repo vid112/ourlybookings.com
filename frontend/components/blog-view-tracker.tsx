@@ -3,9 +3,17 @@
 import { useEffect } from "react";
 
 export function BlogViewTracker({ slug }: { slug: string }) {
+  return <ViewTracker slug={slug} />;
+}
+
+export function ProfileViewTracker({ slug, profileId }: { slug: string; profileId: string }) {
+  return <ViewTracker slug={slug} profileId={profileId} />;
+}
+
+function ViewTracker({ slug, profileId }: { slug: string; profileId?: string }) {
   useEffect(() => {
     const api = process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:4000/api/v1";
-    const viewKey = `ourly_blog_view_${slug}`;
+    const viewKey = profileId ? `ourly_profile_view_${profileId}` : `ourly_blog_view_${slug}`;
     const lastView = Number(sessionStorage.getItem(viewKey) ?? 0);
     if (Date.now() - lastView < 30_000) return;
     sessionStorage.setItem(viewKey, String(Date.now()));
@@ -14,9 +22,11 @@ export function BlogViewTracker({ slug }: { slug: string }) {
     void fetch(`${api}/public/analytics/events`, {
       method: "POST",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify({ sessionId, type: "PAGE_VIEW", page: `/blog/${slug}` }),
+      body: JSON.stringify(profileId
+        ? { sessionId, type: "PROFILE_VIEW", page: `/profiles/${slug}`, profileId }
+        : { sessionId, type: "PAGE_VIEW", page: `/blog/${slug}` }),
       keepalive: true,
     }).catch(() => undefined);
-  }, [slug]);
+  }, [slug, profileId]);
   return null;
 }

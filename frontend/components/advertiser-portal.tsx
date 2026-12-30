@@ -1,4 +1,6 @@
 "use client";
+import { AdvertiserWorkspaceAccount } from "./advertiser-workspace";
+import { ConfirmationModal } from "./confirmation-modal";
 import { ConfirmAction, PostTrash } from "./post-trash";
 
 import { useSearchParams } from "next/navigation";
@@ -16,14 +18,26 @@ import {
   Crown,
   Eye,
   EyeOff,
+  ArrowRight,
+  Bell,
+  CalendarDays,
+  CircleCheck,
+  Clock3,
   FileText,
+  Layers,
+  BarChart3,
+  Search,
+  Trash2,
+  XCircle,
+  MapPin,
+  Pencil,
+  Rocket,
   PlusCircle,
   QrCode,
   Sparkles,
   Upload,
-  WalletCards,
 } from "lucide-react";
-import { FormEvent, useEffect, useMemo, useRef, useState } from "react";
+import { FormEvent, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 import { fetchIndiaLocations, IndiaAccountLocation, SearchableLocation } from "@/components/india-location-fields";
 import { TurnstileWidget } from "@/components/turnstile-widget";
 
@@ -43,9 +57,9 @@ function AdPhoto({ src, alt, className, width, height }: { src: string; alt: str
 const supportWhatsapp = process.env.NEXT_PUBLIC_WHATSAPP?.replace(/\D/g, "");
 const supportTelegram = process.env.NEXT_PUBLIC_TELEGRAM;
 const supportEmail = process.env.NEXT_PUBLIC_SUPPORT_EMAIL;
-const paymentQrUrl = process.env.NEXT_PUBLIC_PAYMENT_QR_URL || "/images/payment-qr.jpeg";
-const paymentUpiId = process.env.NEXT_PUBLIC_PAYMENT_UPI_ID || "7317097363@pthdfc";
-const paymentAccountName = process.env.NEXT_PUBLIC_PAYMENT_ACCOUNT_NAME || "Abhishek Kumar Pandey";
+const defaultPaymentQrUrl = process.env.NEXT_PUBLIC_PAYMENT_QR_URL || "/images/payment-qr.jpeg";
+const defaultPaymentUpiId = process.env.NEXT_PUBLIC_PAYMENT_UPI_ID || "7317097363@pthdfc";
+const defaultPaymentAccountName = process.env.NEXT_PUBLIC_PAYMENT_ACCOUNT_NAME || "Abhishek Kumar Pandey";
 
 type User = { id: string; email: string; displayName?: string; roles: string[] };
 type Area = { id: string; name: string; slug: string };
@@ -70,6 +84,11 @@ type DashboardData = {
 };
 type Ad = {
   id: string;
+  slug?: string;
+  views?: number;
+  promotionEndsAt?: string | null;
+  createdAt?: string;
+  publishedAt?: string | null;
   adTitle?: string;
   subcategory?: string;
   profileType?: "INDIVIDUAL" | "AGENCY";
@@ -115,7 +134,17 @@ type Ad = {
   locations: { city: City & { state: State & { country: Country } }; area?: Area }[];
   media: { mediaId: string; role: string; media: { secureUrl: string; altText: string; resourceType: string } }[];
 };
-type AdOptions = { countries: Country[]; categories: Category[]; subcategories?: (Category & { parentId: string })[]; services: Service[] };
+type PlanId = "PRIME" | "VIP" | "HIGHLIGHT";
+type PromotionPlan = { amount: number; durationDays: number; window: string };
+const planCards = [
+  { id: "PRIME", name: "Prime", icon: Sparkles },
+  { id: "VIP", name: "VIP", icon: Crown },
+  { id: "HIGHLIGHT", name: "Highlight", icon: BadgeIndianRupee },
+] as const;
+type AdOptions = { promotion?: {
+  plans: Record<PlanId, PromotionPlan>;
+  payment: { qrUrl: string; upiId: string; accountName: string };
+}; countries: Country[]; categories: Category[]; subcategories?: (Category & { parentId: string })[]; services: Service[] };
 
 const apiTimeoutMessage =
   "Backend response nahi de raha. Please kuch seconds baad dobara try karein.";
@@ -195,6 +224,25 @@ export function AdvertiserPortal({ dashboard = false }: { dashboard?: boolean })
   // Keep an unsuccessfully submitted draft so a retry does not create duplicate ads.
   const pendingAdId = useRef<string | null>(null);
 
+  const setWorkspaceAccount = useContext(AdvertiserWorkspaceAccount);
+  const logout = useCallback(async () => {
+    await api("/auth/logout", { method: "POST" });
+    setUser(null);
+    setAds([]);
+    setDashboardData(null);
+    window.dispatchEvent(new Event("ourly-advertiser-auth-change"));
+  }, []);
+
+  useEffect(() => {
+    if (!setWorkspaceAccount) return;
+    setWorkspaceAccount(user ? {
+      name: dashboardData?.user.displayName || user.displayName || user.email.split("@")[0] || "Advertiser",
+      verified: Boolean(dashboardData?.user.emailVerifiedAt),
+      logout,
+    } : null);
+    return () => setWorkspaceAccount(null);
+  }, [dashboardData, logout, setWorkspaceAccount, user]);
+
   const refreshAccount = async () => {
     const [nextAds, nextDashboard] = await Promise.all([
       api<Ad[]>("/advertiser/ads"),
@@ -264,6 +312,27 @@ export function AdvertiserPortal({ dashboard = false }: { dashboard?: boolean })
   }
 
 
+  async function trashPosts(targets: Ad[]) {
+    const moved = new Set<string>();
+    for (const ad of targets) {
+      try {
+        await api("/advertiser/ads/" + encodeURIComponent(ad.id), { method: "DELETE" });
+        moved.add(ad.id);
+      } catch (error) {
+        if (targets.length === 1) throw error;
+      }
+    }
+    if (moved.size) {
+      setAds((current) => current.filter((ad) => !moved.has(ad.id)));
+      window.dispatchEvent(new Event("ourly-trash-change"));
+      await refreshAccount().catch(() => undefined);
+    }
+    if (moved.size !== targets.length) {
+      throw new Error(moved.size + " of " + targets.length + " posts moved to Trash. Try again for the remaining posts.");
+    }
+    setMessage(moved.size === 1 ? "Advertisement moved to Trash." : moved.size + " posts moved to Trash.");
+  }
+
   if (dashboard) {
     return (
       <Dashboard
@@ -272,20 +341,9 @@ export function AdvertiserPortal({ dashboard = false }: { dashboard?: boolean })
         message={message}
         onLocationSaved={refreshAccount}
         onEdit={(ad) => router.push(`/post-ad?edit=${encodeURIComponent(ad.id)}`)}
-        onDelete={async (ad) => {
-
-          await api(`/advertiser/ads/${ad.id}`, { method: "DELETE" });
-          await refreshAccount();
-          window.dispatchEvent(new Event("ourly-trash-change"));
-          setMessage("Advertisement moved to Trash.");
-        }}
-        onLogout={async () => {
-          await api("/auth/logout", { method: "POST" });
-          setUser(null);
-          setAds([]);
-          setDashboardData(null);
-          window.dispatchEvent(new Event("ourly-advertiser-auth-change"));
-        }}
+        onDelete={async (ad) => { await trashPosts([ad]); }}
+        onDeleteMany={trashPosts}
+        onLogout={logout}
       />
     );
   }
@@ -347,7 +405,9 @@ export function AdvertiserPortal({ dashboard = false }: { dashboard?: boolean })
             contactTelegram: optionalText("contactTelegram"),
             contactEmail: optionalText("contactEmail"),
           };
-          const promotionPlan = String(form.get("promotionPlan"));
+          const promotionPlan = String(form.get("promotionPlan")) as PlanId;
+          const quotedAmount = options.promotion?.plans[promotionPlan]?.amount;
+          if (!quotedAmount) throw new Error("Promotion plans could not be loaded. Refresh and try again.");
           const paymentProofFile = form.get("paymentProof");
           const hasNewProof = paymentProofFile instanceof File && paymentProofFile.size > 0;
           if (!hasNewProof && (!editing?.paymentProofMediaId
@@ -391,6 +451,7 @@ export function AdvertiserPortal({ dashboard = false }: { dashboard?: boolean })
             body: JSON.stringify({
               turnstileToken: turnstileToken || undefined,
               promotionPlan,
+              quotedAmount,
               mediaConsentConfirmed: form.get("mediaConsentConfirmed") === "on",
               paymentProofMediaId,
               paymentReference: optionalText("paymentReference"),
@@ -422,6 +483,314 @@ export function AdvertiserPortal({ dashboard = false }: { dashboard?: boolean })
 
 const requestTrash = (path: string, method?: string) => api(path, { method });
 
+function DashboardOverview({ data, ads, message, onEdit, onDelete }: {
+  data: DashboardData;
+  ads: Ad[];
+  message: string;
+  onEdit: (ad: Ad) => void;
+  onDelete: (ad: Ad) => Promise<void>;
+}) {
+  const viewCountsReady = ads.every((ad) => typeof ad.views === "number");
+  const metrics = [
+    { label: "Total Posts", value: ads.length, Icon: Layers, tone: "red" },
+    { label: "Active Posts", value: data.counts.active, Icon: CircleCheck, tone: "green" },
+    { label: "Archived Posts", value: data.counts.expired, Icon: Clock3, tone: "amber" },
+    { label: "Total Views", value: viewCountsReady ? ads.reduce((total, ad) => total + (ad.views ?? 0), 0) : null, Icon: Eye, tone: "purple" },
+    { label: "Unpublished Posts", value: data.counts.unpublished, Icon: FileText, tone: "red" },
+  ];
+  const dateFormat = new Intl.DateTimeFormat("en-IN", { dateStyle: "medium" });
+
+  return (
+    <div className="advertiser-overview">
+      <section className="advertiser-welcome" aria-label="Welcome">
+        <div>
+          <p>Welcome back,</p>
+          <h1>{data.user.displayName}</h1>
+          <p>Manage your ads, boost visibility and grow responses.</p>
+        </div>
+      </section>
+      {message && <LightNotice>{message}</LightNotice>}
+      <dl className="advertiser-metrics">
+        {metrics.map(({ label, value, Icon, tone }) => (
+          <div key={label} className="advertiser-metric">
+            <span data-tone={tone} aria-hidden="true"><Icon size={22} /></span>
+            <div><dd>{value === null ? "—" : value.toLocaleString("en-IN")}</dd><dt>{label}</dt></div>
+          </div>
+        ))}
+      </dl>
+      <section className="advertiser-quick" aria-labelledby="advertiser-quick-title">
+        <h2 id="advertiser-quick-title">Quick Actions</h2>
+        <div>
+          <Link href="/post-ad" className="advertiser-quick-primary"><PlusCircle size={24} /><span><strong>Add New Post</strong><small>Create a new advertisement</small></span></Link>
+          <Link href="/account?view=promote"><Rocket size={24} /><span><strong>Promote Post</strong><small>Boost visibility for a listing</small></span></Link>
+          <button type="button" onClick={() => window.dispatchEvent(new Event("ourly:open-advertiser-notifications"))}>
+            <Bell size={24} /><span><strong>Notifications</strong><small>View account and post updates</small></span>
+          </button>
+        </div>
+      </section>
+      <section className="advertiser-recent" aria-labelledby="advertiser-recent-title">
+        <header>
+          <h2 id="advertiser-recent-title">Recent Posts</h2>
+          <Link href="/account?view=posts">View All Posts <ArrowRight size={15} /></Link>
+        </header>
+        {ads.length ? <div className="advertiser-table-scroll">
+          <table>
+            <thead><tr>
+              <th scope="col">#</th><th scope="col">Post Title</th><th scope="col">Category</th>
+              <th scope="col">Status</th><th scope="col">Views</th><th scope="col">Promotion Ends</th><th scope="col">Actions</th>
+            </tr></thead>
+            <tbody>
+              {ads.slice(0, 5).map((ad, index) => {
+                const photo = ad.media.find((item) => item.role === "COVER" && item.media.resourceType === "IMAGE")
+                  ?? ad.media.find((item) => item.media.resourceType === "IMAGE");
+                const city = ad.locations[0]?.city;
+                const status = ad.status === "PUBLISHED" ? "Active" : ad.moderationStatus === "PENDING" ? "In Review" : ad.status;
+                const title = ad.adTitle || ad.displayName;
+                return <tr key={ad.id}>
+                  <td>{index + 1}</td>
+                  <th scope="row">
+                    <div className="advertiser-row-title">
+                      {photo ? <AdPhoto src={photo.media.secureUrl} alt="" width={46} height={40} className="advertiser-row-photo" /> :
+                        <span className="advertiser-row-photo advertiser-row-placeholder"><FileText size={17} /></span>}
+                      <div><strong>{title}</strong>{city && <small><MapPin size={13} />{city.name}{city.state?.code ? ", " + city.state.code : ""}</small>}</div>
+                    </div>
+                  </th>
+                  <td>{ad.categories[0]?.category.name ? <span className="advertiser-category-pill">{ad.categories[0].category.name}</span> : "—"}</td>
+                  <td><span className="advertiser-status-pill" data-status={ad.status.toLowerCase()}>{status === ad.status ? status.charAt(0) + status.slice(1).toLowerCase() : status}</span></td>
+                  <td><span className="advertiser-row-meta"><Eye size={15} />{ad.views?.toLocaleString("en-IN") ?? "—"}</span></td>
+                  <td>{ad.promotionEndsAt ? <span className="advertiser-row-meta"><CalendarDays size={15} />{dateFormat.format(new Date(ad.promotionEndsAt))}</span> : "—"}</td>
+                  <td><div className="advertiser-row-actions">
+                    <button type="button" onClick={() => onEdit(ad)} title="Edit post" aria-label={"Edit " + title}><Pencil size={16} /></button>
+                    {ad.status === "PUBLISHED" && ad.slug && <Link href={"/profiles/" + ad.slug} title="View live post" aria-label={"View live post " + title}><Eye size={16} /></Link>}
+                    <ConfirmAction label="Move to Trash" question={"Move " + title + " to Trash for 30 days?"} action={() => onDelete(ad)} />
+                  </div></td>
+                </tr>;
+              })}
+            </tbody>
+          </table>
+        </div> : <p className="advertiser-recent-empty">No posts yet. <Link href="/post-ad">Create your first post</Link>.</p>}
+      </section>
+    </div>
+  );
+}
+
+const myPostFilters = [
+  { id: "all", label: "All Posts", metric: "Total Posts", Icon: Layers },
+  { id: "active", label: "Active", metric: "Active Posts", Icon: CircleCheck },
+  { id: "pending", label: "Pending", metric: "Pending Review", Icon: Clock3 },
+  { id: "rejected", label: "Rejected", metric: "Rejected", Icon: XCircle },
+  { id: "archived", label: "Archived", metric: "Archived", Icon: CalendarDays },
+] as const;
+
+type MyPostFilter = typeof myPostFilters[number]["id"];
+
+function myPostStatus(ad: Ad) {
+  if (ad.status === "PUBLISHED") return { id: "active", label: "Active" } as const;
+  if (ad.status === "ARCHIVED") return { id: "archived", label: "Archived" } as const;
+  if (ad.moderationStatus === "REJECTED") return { id: "rejected", label: "Rejected" } as const;
+  if (ad.moderationStatus === "PENDING") return { id: "pending", label: "Pending" } as const;
+  if (ad.moderationStatus === "CHANGES_REQUESTED") return { id: "changes", label: "Changes requested" } as const;
+  if (ad.status === "SCHEDULED") return { id: "scheduled", label: "Scheduled" } as const;
+  return { id: "draft", label: "Draft" } as const;
+}
+
+function MyPosts({ ads, message, onEdit, onDeleteMany }: {
+  ads: Ad[];
+  message: string;
+  onEdit: (ad: Ad) => void;
+  onDeleteMany: (ads: Ad[]) => Promise<void>;
+}) {
+  const [filter, setFilter] = useState<MyPostFilter>("all");
+  const [search, setSearch] = useState("");
+  const [page, setPage] = useState(1);
+  const [selection, setSelection] = useState<string[]>([]);
+  const [bulkAction, setBulkAction] = useState("");
+  const [toTrash, setToTrash] = useState<Ad[]>([]);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const [detail, setDetail] = useState<{ ad: Ad; kind: "preview" | "stats" }>();
+  const detailDialog = useRef<HTMLDialogElement>(null);
+  const lock = useRef(false);
+  const pageSize = 8;
+  const counts = { all: ads.length, active: 0, pending: 0, rejected: 0, archived: 0 };
+  for (const ad of ads) {
+    const id = myPostStatus(ad).id;
+    if (id === "active" || id === "pending" || id === "rejected" || id === "archived") counts[id]++;
+  }
+  const query = search.trim().toLowerCase();
+  const filtered = ads.filter((ad) => (filter === "all" || myPostStatus(ad).id === filter) &&
+    [ad.adTitle, ad.displayName, ad.locations[0]?.city.name, ad.categories[0]?.category.name]
+      .some((value) => value?.toLowerCase().includes(query)));
+  const totalPages = Math.max(1, Math.ceil(filtered.length / pageSize));
+  const currentPage = Math.min(page, totalPages);
+  const rows = filtered.slice((currentPage - 1) * pageSize, currentPage * pageSize);
+  const selected = ads.filter((ad) => selection.includes(ad.id));
+  const pageSelected = rows.length > 0 && rows.every((ad) => selection.includes(ad.id));
+  const formatDate = (value?: string | null) => value ? new Intl.DateTimeFormat("en-IN", { dateStyle: "medium" }).format(new Date(value)) : null;
+
+  function resetView() {
+    setPage(1);
+    setSelection([]);
+    setError("");
+  }
+
+  function showDetail(ad: Ad, kind: "preview" | "stats") {
+    setDetail({ ad, kind });
+    detailDialog.current?.showModal();
+  }
+
+  async function confirmTrash() {
+    if (lock.current) return;
+    lock.current = true;
+    setBusy(true);
+    setError("");
+    try {
+      await onDeleteMany(toTrash);
+      setSelection((ids) => ids.filter((id) => !toTrash.some((ad) => ad.id === id)));
+      setBulkAction("");
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : "Could not move posts to Trash.");
+    } finally {
+      setToTrash([]);
+      setBusy(false);
+      lock.current = false;
+    }
+  }
+
+  return (
+    <div className="my-posts">
+      <header className="my-posts-heading">
+        <div className="my-posts-heading-copy">
+          <Layers size={38} aria-hidden="true" />
+          <div><h1>My Posts</h1><p>Manage all your posted ads in one place.</p></div>
+        </div>
+        <Link href="/post-ad" className="my-posts-primary"><PlusCircle size={20} />Add New Post</Link>
+      </header>
+      {message && <LightNotice>{message}</LightNotice>}
+      {error && <p className="my-posts-error" role="alert">{error}</p>}
+      <dl className="my-posts-metrics">
+        {myPostFilters.map(({ id, metric, Icon }) => (
+          <div key={id} className="my-posts-metric" data-kind={id}>
+            <span aria-hidden="true"><Icon size={23} /></span>
+            <div><dt>{metric}</dt><dd>{counts[id]}</dd></div>
+          </div>
+        ))}
+      </dl>
+      <div className="my-posts-tools">
+        <nav aria-label="Post status filters" className="my-posts-filters">
+          {myPostFilters.map(({ id, label }) => (
+            <button type="button" key={id} aria-pressed={filter === id} onClick={() => { setFilter(id); resetView(); }}>
+              {label} ({counts[id]})
+            </button>
+          ))}
+        </nav>
+        <label className="my-posts-search">
+          <Search size={18} aria-hidden="true" />
+          <input type="search" aria-label="Search your posts" placeholder="Search your posts..." value={search}
+            onChange={(event) => { setSearch(event.target.value); resetView(); }} />
+        </label>
+      </div>
+
+      <div className="my-posts-table-wrap">
+        <table>
+          <thead><tr>
+            <th scope="col"><input type="checkbox" aria-label="Select all posts on this page" checked={pageSelected} disabled={!rows.length || busy}
+              onChange={() => setSelection((ids) => pageSelected ? ids.filter((id) => !rows.some((ad) => ad.id === id))
+                : [...new Set([...ids, ...rows.map((ad) => ad.id)])])} /></th>
+            {["Post Details", "Category", "Status", "Views", "Posted On", "Promotion Ends", "Actions"].map((label) => <th key={label} scope="col">{label}</th>)}
+          </tr></thead>
+          <tbody>
+            {rows.map((ad) => {
+              const title = ad.adTitle || ad.displayName;
+              const status = myPostStatus(ad);
+              const photo = ad.media.find((item) => item.role === "COVER" && item.media.resourceType === "IMAGE")
+                ?? ad.media.find((item) => item.media.resourceType === "IMAGE");
+              const city = ad.locations[0]?.city;
+              return (
+                <tr key={ad.id}>
+                  <td><input type="checkbox" aria-label={"Select " + title} checked={selection.includes(ad.id)} disabled={busy}
+                    onChange={(event) => setSelection((ids) => event.target.checked ? [...ids, ad.id] : ids.filter((id) => id !== ad.id))} /></td>
+                  <th scope="row">
+                    <button type="button" className="my-posts-entry" onClick={() => showDetail(ad, "preview")} aria-label={"Preview " + title}>
+                      {photo ? <AdPhoto src={photo.media.secureUrl} alt="" width={64} height={48} className="my-posts-thumbnail" /> :
+                        <span className="my-posts-thumbnail my-posts-placeholder"><FileText size={20} /></span>}
+                      <span><strong>{ad.promotionPlan && <Crown size={14} aria-label="Promoted" />}{title}</strong>
+                        {city && <small><MapPin size={14} />{city.name}{city.state?.code ? ", " + city.state.code : ""}</small>}</span>
+                    </button>
+                  </th>
+                  <td>{ad.categories[0]?.category.name ? <span className="my-posts-category">{ad.categories[0].category.name}</span> : <>&mdash;</>}</td>
+                  <td><span className="my-posts-status" data-kind={status.id}>{status.label}</span></td>
+                  <td><span className="my-posts-inline"><Eye size={15} />{ad.views?.toLocaleString("en-IN") ?? "—"}</span></td>
+                  <td>{formatDate(ad.publishedAt ?? ad.createdAt) ?? "—"}</td>
+                  <td>{formatDate(ad.promotionEndsAt) ?? "—"}</td>
+                  <td><div className="my-posts-actions">
+                    <button type="button" onClick={() => onEdit(ad)} aria-label={"Edit " + title}><Pencil size={15} />Edit</button>
+                    <button type="button" onClick={() => showDetail(ad, "stats")} aria-label={"Stats for " + title}><BarChart3 size={15} />Stats</button>
+                    <button type="button" className="my-posts-delete" disabled={busy} onClick={() => { setError(""); setToTrash([ad]); }}
+                      title="Move to Trash" aria-label={"Move " + title + " to Trash"}><Trash2 size={16} /></button>
+                  </div></td>
+                </tr>
+              );
+            })}
+            {!rows.length && <tr><td colSpan={8} className="my-posts-empty">{ads.length ? "No posts match this filter." : "No posts yet. Create your first advertisement."}</td></tr>}
+          </tbody>
+        </table>
+      </div>
+
+      <footer className="my-posts-footer">
+        <form onSubmit={(event) => {
+          event.preventDefault();
+          if (bulkAction === "trash" && selected.length) {
+            setError("");
+            setToTrash(selected);
+          }
+        }}>
+          <label htmlFor="post-bulk-action">Bulk Action</label>
+          <select id="post-bulk-action" value={bulkAction} onChange={(event) => setBulkAction(event.target.value)}>
+            <option value="">Select Action</option><option value="trash">Move to Trash</option>
+          </select>
+          <button className="my-posts-primary" disabled={!bulkAction || !selected.length || busy}>Apply</button>
+          {selected.length > 0 && <span role="status">{selected.length} selected</span>}
+        </form>
+        {totalPages > 1 && <nav aria-label="My Posts pages" className="my-posts-pagination">
+          <button type="button" disabled={currentPage === 1} onClick={() => setPage(currentPage - 1)} aria-label="Previous page"><ChevronLeft size={17} /></button>
+          <span>Page {currentPage} of {totalPages}</span>
+          <button type="button" disabled={currentPage === totalPages} onClick={() => setPage(currentPage + 1)} aria-label="Next page"><ChevronRight size={17} /></button>
+        </nav>}
+      </footer>
+
+      <ConfirmationModal open={Boolean(toTrash.length)} title="Move to Trash?"
+        message={toTrash.length === 1 ? "This post will be moved to Trash for 30 days." : "Move the " + toTrash.length + " selected posts to Trash for 30 days?"}
+        confirmLabel="Move to Trash" pending={busy} onCancel={() => setToTrash([])} onConfirm={() => void confirmTrash()} />
+      <dialog ref={detailDialog} aria-labelledby="my-post-detail-title" onClose={() => setDetail(undefined)}
+        className="m-auto max-h-[85vh] w-[min(32rem,calc(100%-2rem))] overflow-y-auto rounded-2xl border border-[var(--theme-outline)] bg-surface p-5 text-paper backdrop:bg-black/60">
+        {detail && <>
+          <div className="flex items-start justify-between gap-3">
+            <div><p className="text-sm text-muted">{detail.kind === "stats" ? "Post Stats" : "Post Preview"}</p>
+              <h2 id="my-post-detail-title" className="text-xl font-bold">{detail.ad.adTitle || detail.ad.displayName}</h2></div>
+            <button type="button" className="light-outline-button" onClick={() => detailDialog.current?.close()}>Close</button>
+          </div>
+          {detail.kind === "stats" ? <dl className="mt-4 space-y-2">
+            <div><dt className="text-sm text-muted">Views</dt><dd className="text-2xl font-bold">{detail.ad.views?.toLocaleString("en-IN") ?? "—"}</dd></div>
+            <div><dt className="text-sm text-muted">Status</dt><dd>{myPostStatus(detail.ad).label}</dd></div>
+            <div><dt className="text-sm text-muted">Payment</dt><dd>{detail.ad.paymentStatus}</dd></div>
+            {detail.ad.moderationMessage && <div><dt className="text-sm text-muted">Admin note</dt><dd>{detail.ad.moderationMessage}</dd></div>}
+          </dl> : <>
+            <div className="mt-4 grid grid-cols-2 gap-3">
+              {detail.ad.media.map((item) => item.media.resourceType === "IMAGE" ? (
+                <AdPhoto key={item.mediaId} src={item.media.secureUrl} alt={item.media.altText} width={240} height={280} className="aspect-[4/5] w-full rounded-lg object-cover" />
+              ) : item.media.resourceType === "VIDEO" ? (
+                <video key={item.mediaId} src={adMediaUrl(item.media.secureUrl)} controls preload="none" className="col-span-2 max-h-56 w-full rounded-lg" />
+              ) : null)}
+            </div>
+            <p className="mt-4 whitespace-pre-wrap text-muted">{detail.ad.fullBio || detail.ad.shortIntro}</p>
+          </>}
+        </>}
+      </dialog>
+    </div>
+  );
+}
+
 function Dashboard({
   data,
   ads,
@@ -429,6 +798,7 @@ function Dashboard({
   onEdit,
   onLocationSaved,
   onDelete,
+  onDeleteMany,
   onLogout,
 }: {
   data: DashboardData | null;
@@ -437,6 +807,7 @@ function Dashboard({
   onEdit: (ad: Ad) => void;
   onLocationSaved: () => Promise<void>;
   onDelete: (ad: Ad) => Promise<void>;
+  onDeleteMany: (ads: Ad[]) => Promise<void>;
   onLogout: () => Promise<void>;
 }) {
   const search = useSearchParams();
@@ -447,13 +818,15 @@ function Dashboard({
   const [locationBusy, setLocationBusy] = useState(false);
   if (!data) return <Panel>Loading dashboard…</Panel>;
   if (view === "trash") return <PostTrash endpoint="/advertiser/posts/trash" request={requestTrash} onRestored={() => void onLocationSaved()} />;
+  if (view === "dashboard") return <DashboardOverview data={data} ads={ads} message={message} onEdit={onEdit} onDelete={onDelete} />;
+  if (view === "posts") return <MyPosts ads={ads} message={message} onEdit={onEdit} onDeleteMany={onDeleteMany} />;
   const joined = new Intl.DateTimeFormat("en", { dateStyle: "medium" }).format(
     new Date(data.user.createdAt),
   );
   return (
     <div className="overflow-hidden rounded-[28px] bg-surface text-paper shadow-2xl">
       <div className="border-b border-[var(--theme-outline)] bg-surface px-6 py-7 sm:px-8">
-        <h2 className="font-display text-4xl font-bold">{view === "posts" ? "My Posts" : view === "profile" ? "Profile" : view === "settings" ? "Settings" : view === "promote" ? "Promote Post" : "Dashboard"}</h2>
+        <h2 className="font-display text-4xl font-bold">{view === "profile" ? "Profile" : view === "settings" ? "Settings" : view === "promote" ? "Promote Post" : "Dashboard"}</h2>
         <p className="mt-3">Welcome {data.user.displayName}</p>
       </div>
       <div className="p-5 sm:p-8">
@@ -462,28 +835,7 @@ function Dashboard({
           status is always visible below.
         </div>
         {message ? <LightNotice>{message}</LightNotice> : null}
-        <div className={"mt-5 grid gap-5 lg:grid-cols-3 " + (view === "posts" || view === "promote" ? "hidden" : "")}>
-          {view !== "profile" && view !== "settings" ? <DashboardCard title="My Adverts" icon={<FileText size={20} />}>
-            <Metric label="Active" value={data.counts.active} tone="green" />
-            <Metric label="Expired" value={data.counts.expired} tone="red" />
-            <Metric label="Not Published" value={data.counts.unpublished} tone="amber" />
-            <Link href="/post-ad" className="rust-button mt-4 flex justify-center gap-2">
-              <PlusCircle size={17} /> Post Your Ad
-            </Link>
-          </DashboardCard> : null}
-          {view !== "profile" && view !== "settings" ? <DashboardCard title="My Points" icon={<WalletCards size={20} />}>
-            <div className="my-4 rounded-2xl bg-[var(--theme-background)] p-8 text-center">
-              <p className="text-xs uppercase text-muted">Available points</p>
-              <p className="mt-2 text-5xl font-bold text-[#48a863]">{data.user.credits}</p>
-              <p className="text-sm text-muted">Points</p>
-            </div>
-            <a
-              href={supportEmail ? `mailto:${supportEmail}` : "/contact"}
-              className="rust-button flex justify-center"
-            >
-              Contact support
-            </a>
-          </DashboardCard> : null}
+        <div className={"mt-5 grid gap-5 lg:grid-cols-3 " + (view === "promote" ? "hidden" : "")}>
           <DashboardCard title="Profile" icon={<CircleUserRound size={20} />}>
             <div className="py-4 text-center">
               <p className="text-xl font-bold">{data.user.displayName}</p>
@@ -495,7 +847,7 @@ function Dashboard({
                 Mobile: {data.user.mobileVerifiedAt ? "Verified" : "Verification available later"}
               </p>
               <div className="mt-5 rounded-xl border border-[var(--theme-outline)] bg-[var(--theme-background)] p-4 text-sm">
-                Registered: {joined}
+                Registered: {joined}<br />Available points: {data.user.credits}
               </div>
             </div>
             <ConfirmAction label="Logout" question="Log out of your account?" action={onLogout} />
@@ -657,24 +1009,6 @@ function DashboardCard({
       </div>
       <div className="mt-4">{children}</div>
     </article>
-  );
-}
-
-function Metric({
-  label,
-  value,
-  tone,
-}: {
-  label: string;
-  value: number;
-  tone: "green" | "red" | "amber";
-}) {
-  const tones = { green: "text-emerald-600", red: "text-red-600", amber: "text-amber-600" };
-  return (
-    <div className="mb-3 flex items-center justify-between rounded-xl border border-[var(--theme-outline)] bg-[var(--theme-background)] px-4 py-4">
-      <span className="text-sm text-muted">{label}</span>
-      <strong className={tones[tone]}>{value}</strong>
-    </div>
   );
 }
 
@@ -1364,6 +1698,13 @@ function AdForm({
   const [selectedPlan, setSelectedPlan] = useState<"PRIME" | "VIP" | "HIGHLIGHT">(
     existing?.promotionPlan ?? "PRIME",
   );
+  const planSettings = options.promotion?.plans;
+  const paymentQrUrl = options.promotion?.payment.qrUrl || defaultPaymentQrUrl;
+  const paymentUpiId = options.promotion?.payment.upiId || defaultPaymentUpiId;
+  const paymentAccountName = options.promotion?.payment.accountName || defaultPaymentAccountName;
+  const formatPrice = (amount: number) => new Intl.NumberFormat("en-IN", {
+    style: "currency", currency: "INR", maximumFractionDigits: 0,
+  }).format(amount);
   const formRef = useRef<HTMLFormElement>(null);
   const contentRef = useRef<HTMLDivElement>(null);
 
@@ -1912,18 +2253,14 @@ function AdForm({
               <div>
                 <h3 className="font-display text-2xl font-bold">Choose promotion</h3>
                 <p className="mt-1 text-sm leading-6 text-muted">
-                  Every plan runs for 3 days with the daily promotion window from 6 PM to 3 PM.
+                  Review the price, duration and daily window before paying.
                 </p>
               </div>
             </div>
             <div className="mt-6 grid gap-3 md:grid-cols-3">
-              {(
-                [
-                  { id: "PRIME", name: "Prime", price: "₹450", icon: Sparkles },
-                  { id: "VIP", name: "VIP", price: "₹750", icon: Crown },
-                  { id: "HIGHLIGHT", name: "Highlight", price: "₹1,000+", icon: BadgeIndianRupee },
-                ] as const
-              ).map((plan) => {
+              {!planSettings && <p role="status">Promotion plans are unavailable. Refresh to try again.</p>}
+              {planSettings && planCards.map((plan) => {
+                const terms = planSettings[plan.id];
                 const Icon = plan.icon;
                 const active = selectedPlan === plan.id;
                 return (
@@ -1948,9 +2285,9 @@ function AdForm({
                     </span>
                     <strong className="mt-4 block text-lg">{plan.name}</strong>
                     <span className="mt-1 block text-2xl font-black text-brand">
-                      {plan.price}
+                      {formatPrice(terms.amount)}
                     </span>
-                    <span className="mt-2 block text-xs text-muted">3 days · 6 PM–3 PM</span>
+                    <span className="mt-2 block text-xs text-muted">{terms.durationDays} {terms.durationDays === 1 ? "day" : "days"} &middot; {terms.window}</span>
                   </label>
                 );
               })}

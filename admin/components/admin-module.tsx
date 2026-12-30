@@ -1,8 +1,9 @@
 "use client";
 
-import { useRouter } from "next/navigation";
+import { useRouter, useSearchParams } from "next/navigation";
 import Link from "next/link";
 import { FormEvent, useState, useTransition } from "react";
+import { CheckCircle2, ChevronDown, CircleMinus, Folder, GitFork, Layers, Pencil, RotateCcw, Save, Search, Trash2 } from "lucide-react";
 import { ConfirmAction } from "./post-trash";
 import { BlogStudio } from "./blog-studio";
 import { ConfirmationModal } from "./confirmation-modal";
@@ -34,6 +35,9 @@ type Profile = {
   id: string;
   ownerId?: string | null;
   displayName: string;
+  adTitle?: string;
+  shortIntro?: string;
+  fullBio?: string;
   slug: string;
   age: number;
   status: string;
@@ -200,7 +204,13 @@ function Empty({ children }: { children: React.ReactNode }) {
 function ProfilesModule({ data }: { data: unknown }) {
   const router = useRouter();
   const payload = (data ?? {}) as { profiles?: Profile[]; locations?: State[] };
-  const profiles = payload.profiles ?? [];
+  const query = useSearchParams();
+  const status = query.get("status");
+  const createOnly = query.get("view") === "new";
+  const manageOnly = query.get("view") === "manage";
+  const profiles = (payload.profiles ?? []).filter((profile) =>
+    status === "pending" ? profile.moderationStatus === "PENDING" :
+    status === "changes" ? profile.moderationStatus === "CHANGES_REQUESTED" : true);
   const states = payload.locations ?? [];
   const { pending, message, run } = useAction();
   function create(event: FormEvent<HTMLFormElement>) {
@@ -225,8 +235,8 @@ function ProfilesModule({ data }: { data: unknown }) {
     );
   }
   return (
-    <div className="mt-10 grid gap-8 xl:grid-cols-[minmax(0,1.5fr)_minmax(320px,0.7fr)]">
-      <section>
+    <div className={"mt-8 grid gap-8 " + (createOnly ? "max-w-xl" : manageOnly ? "" : "xl:grid-cols-[minmax(0,1.5fr)_minmax(320px,0.7fr)]")}>
+      {!createOnly && <section>
         <div className="mb-4 flex items-center justify-between gap-3">
           <h2 className="text-xl font-bold">{profiles.length} profiles</h2>
           <span className="text-sm text-muted">Published records appear on the public site</span>
@@ -235,8 +245,26 @@ function ProfilesModule({ data }: { data: unknown }) {
           {profiles.map((profile) => (
             <article
               key={profile.id}
+              id={"post-" + profile.id}
               className="flex flex-wrap items-center gap-4 rounded-[18px] border border-white/12 bg-surface p-4"
             >
+              {manageOnly && <form className="grid w-full gap-3 rounded-xl border border-[var(--theme-outline)] p-4" onSubmit={(event) => {
+                event.preventDefault();
+                const values = new FormData(event.currentTarget);
+                run(() => request("/admin/profiles/" + encodeURIComponent(profile.id), "PATCH", {
+                  displayName: String(values.get("displayName")),
+                  adTitle: String(values.get("adTitle")).trim(),
+                  shortIntro: String(values.get("shortIntro")),
+                  fullBio: String(values.get("fullBio")),
+                }), "Post details saved.");
+              }}>
+                <h2 className="font-bold">Edit post details</h2>
+                <label className="grid gap-1 text-sm">Display name<input className="rounded-lg border border-[var(--theme-outline)] bg-surface-2 p-2" name="displayName" minLength={2} maxLength={100} required defaultValue={profile.displayName} /></label>
+                <label className="grid gap-1 text-sm">Post title<input className="rounded-lg border border-[var(--theme-outline)] bg-surface-2 p-2" name="adTitle" maxLength={100} defaultValue={profile.adTitle} /></label>
+                <label className="grid gap-1 text-sm">Short introduction<textarea className="rounded-lg border border-[var(--theme-outline)] bg-surface-2 p-2" name="shortIntro" minLength={20} maxLength={500} required defaultValue={profile.shortIntro} /></label>
+                <label className="grid gap-1 text-sm">Description<textarea className="rounded-lg border border-[var(--theme-outline)] bg-surface-2 p-2" name="fullBio" minLength={50} maxLength={10000} rows={4} required defaultValue={profile.fullBio} /></label>
+                <button className="justify-self-start rounded-lg bg-brand px-4 py-2 font-bold text-white" disabled={pending}>Save Changes</button>
+              </form>}
               {profile.media.find((item) => item.media.resourceType === "IMAGE") ? (
                 // Source URLs are stored as authorized provenance records by the importer.
                 // eslint-disable-next-line @next/next/no-img-element
@@ -331,15 +359,11 @@ function ProfilesModule({ data }: { data: unknown }) {
                 ) : null}
               </div>
               <div className="flex flex-wrap gap-2">
-                {profile.ownerId && <button type="button" disabled={pending}
-                  className="rounded-lg border border-white/15 px-3 py-2 text-sm font-bold disabled:opacity-50"
-                  onClick={() => {
-                    const text = window.prompt("Notification for this post owner");
-                    if (!text?.trim()) return;
-                    run(() => request(`/admin/profiles/${profile.id}/notifications`, "POST", { message: text.trim() }), "Notification sent.");
-                  }}>
+                {profile.ownerId && <Link
+                  href={{ pathname: "/notifications", query: { post: profile.id } }}
+                  className="rounded-lg border border-white/15 px-3 py-2 text-sm font-bold">
                   Send notification
-                </button>}
+                </Link>}
                 {profile.promotionPlan &&
                 profile.paymentStatus === "PENDING" &&
                 profile.paymentProofUrl ? (
@@ -479,12 +503,13 @@ function ProfilesModule({ data }: { data: unknown }) {
               </div>
             </article>
           ))}
+          {manageOnly && <Notice message={message} />}
           {!profiles.length ? (
             <Empty>No profiles yet. Create a draft or run the authorized importer.</Empty>
           ) : null}
         </div>
-      </section>
-      <aside className="h-fit rounded-[20px] border border-white/12 bg-surface p-5">
+      </section>}
+      {!manageOnly && <aside id="create-post" className="h-fit rounded-[20px] border border-white/12 bg-surface p-5">
         <h2 className="text-xl font-bold">Create draft</h2>
         <p className="mt-2 text-sm leading-6 text-muted">
           Publication stays blocked until verification, consent, media and location checks pass.
@@ -556,7 +581,7 @@ function ProfilesModule({ data }: { data: unknown }) {
           </button>
         </form>
         <Notice message={message} />
-      </aside>
+      </aside>}
     </div>
   );
 }
@@ -833,7 +858,7 @@ function LocationsModule({ data }: { data: unknown }) {
       {isCity && (
         <details className="rounded-xl border border-[var(--theme-outline)] bg-surface p-4">
           <summary className="cursor-pointer font-bold">Add city</summary>
-          <form onSubmit={create} className="mt-4 grid gap-3 sm:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_auto]">
+          <form id="add-location" onSubmit={create} className="mt-4 grid gap-3 sm:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_auto]">
             <select required name="stateId" aria-label="Choose state" className={field}>
               <option value="">Choose state</option>
               {states.map((state) => <option key={state.id} value={state.id}>{state.name}</option>)}
@@ -1104,97 +1129,230 @@ function UsersModule({ data }: { data: unknown }) {
 
 type CategoryItem = { id: string; name: string; slug: string; isPublished: boolean; parentId?: string | null };
 
-function CategoriesModule({ data }: { data: unknown }) {
+function CategoriesModule({ data, view, initialParent }: { data: unknown; view?: string; initialParent?: string }) {
   const categories = Array.isArray(data) ? (data as CategoryItem[]) : [];
+  const parents = categories.filter((category) => !category.parentId);
   const { pending, message, run } = useAction();
   const [editingId, setEditingId] = useState<string>();
-  const [parentId, setParentId] = useState("");
-  const parents = categories.filter((category) => !category.parentId);
+  const subcategories = categories.filter((category) => category.parentId);
+  const parentNames = new Map(parents.map((category) => [category.id, category.name]));
+  const defaultParent = initialParent && parentNames.has(initialParent) ? initialParent : "";
+  const [parentId, setParentId] = useState(defaultParent);
+  const [editForm, setEditForm] = useState(false);
+  const subForm = editingId ? Boolean(parentId) : view === "new-subcategory";
+  const showForm = editForm || view === "new" || view === "new-subcategory";
+  const subList = view === "subcategories" || view === "new-subcategory";
+  const [page, setPage] = useState(1);
+  const [pageSize, setPageSize] = useState(10);
   const [name, setName] = useState("");
   const [slug, setSlug] = useState("");
   const [manualSlug, setManualSlug] = useState(false);
+  const [active, setActive] = useState(true);
+  const [search, setSearch] = useState("");
+  const [collapsed, setCollapsed] = useState<string[]>([]);
   const [deleting, setDeleting] = useState<CategoryItem>();
-  const field = "mt-2 min-h-11 w-full rounded-xl border border-white/12 bg-surface-2 px-3";
+  const query = search.trim().toLowerCase();
+  const matches = (category: CategoryItem) =>
+    category.name.toLowerCase().includes(query) || category.slug.toLowerCase().includes(query);
+  const field = "mt-2 min-h-11 w-full rounded-lg border border-[var(--theme-outline)] bg-surface-2 px-3";
+
   const reset = () => {
     setEditingId(undefined);
-    setParentId("");
+    setParentId(defaultParent);
+    setEditForm(false);
     setName("");
     setSlug("");
     setManualSlug(false);
+    setActive(true);
   };
+
+  const groups = parents.flatMap((parent, index) => {
+    const children = categories.filter((category) => category.parentId === parent.id);
+    const visibleChildren = matches(parent) ? children : children.filter(matches);
+    if (!matches(parent) && !visibleChildren.length) return [];
+    return [{ parent, children, visibleChildren, index }];
+  });
+  const filteredSubcategories = subcategories.filter(matches);
+  const pageCount = Math.max(1, Math.ceil(filteredSubcategories.length / pageSize));
+  const currentPage = Math.min(page, pageCount);
+  const activeCount = categories.filter((category) => category.isPublished).length;
+  const tabClass = (selected: boolean) => "inline-flex items-center justify-center gap-2 rounded-lg border border-[var(--theme-outline)] px-3 py-2.5 text-sm font-bold " +
+    (selected ? "bg-red-700 text-white" : "bg-surface-2 hover:bg-brand/10");
+
+  const stats = [
+    { label: "Total Categories", count: parents.length, Icon: Folder, color: "bg-brand/10 text-brand" },
+    { label: "Total Subcategories", count: subcategories.length, Icon: GitFork, color: "bg-violet-500/15 text-violet-700 [[data-theme=dark]_&]:text-violet-300" },
+    { label: "Active Items", count: activeCount, Icon: CheckCircle2, color: "bg-emerald-500/15 text-emerald-700 [[data-theme=dark]_&]:text-emerald-300" },
+    { label: "Inactive Items", count: categories.length - activeCount, Icon: CircleMinus, color: "bg-brand/10 text-brand" },
+  ];
+
+  function edit(category: CategoryItem) {
+    setEditForm(true);
+    setEditingId(category.id);
+    setParentId(category.parentId ?? "");
+    setName(category.name);
+    setSlug(category.slug);
+    setManualSlug(true);
+    setActive(category.isPublished);
+    requestAnimationFrame(() => document.getElementById("category-name")?.focus());
+  }
+
   return (
-    <section className="mt-10 space-y-5">
-      <form
-        className="grid gap-3 rounded-xl border border-white/12 bg-surface p-5 sm:grid-cols-2 xl:grid-cols-4 sm:items-end"
-        onSubmit={(event) => {
-          event.preventDefault();
-          run(async () => {
-            const path = editingId ? `/admin/categories/${editingId}` : "/admin/categories";
-            await request(path, editingId ? "PATCH" : "POST", { name: name.trim(), slug: slug.trim(), ...(!editingId && parentId ? { parentId } : {}) });
-            reset();
-          }, editingId ? "Category saved." : parentId ? "Subcategory added." : "Category added.");
-        }}
-      >
-        <label className="text-sm font-bold">
-          {parentId ? "Subcategory name" : "Category name"}
-          <input required minLength={2} maxLength={100} value={name} className={field}
-            onChange={(event) => {
-              const value = event.target.value;
-              setName(value);
-              if (!manualSlug) {
-                setSlug(value.normalize("NFKD").toLowerCase().replace(/[\u0300-\u036f]/g, "")
-                  .replace(/[^a-z0-9]+/g, "-").slice(0, 100).replace(/^-+|-+$/g, ""));
-              }
-            }} />
-        </label>
-        <label className="text-sm font-bold">
-          Slug
-          <input required pattern="[a-z0-9]+(-[a-z0-9]+)*" maxLength={100} value={slug} className={field}
-            onChange={(event) => { setManualSlug(true); setSlug(event.target.value); }} />
-        </label>
-        <label className="text-sm font-bold">
-          Parent category
-          <select value={parentId} disabled={Boolean(editingId)} className={field}
-            onChange={(event) => setParentId(event.target.value)}>
-            <option value="">None (top-level category)</option>
-            {parents.map((parent) => <option key={parent.id} value={parent.id}>{parent.name}</option>)}
-          </select>
-        </label>
-        <div className="flex gap-2">
-          <button disabled={pending} className="rounded-xl bg-brand px-5 py-2.5 font-bold text-white disabled:opacity-50">
-            {editingId ? "Save changes" : parentId ? "Add subcategory" : "Add category"}
-          </button>
-          {editingId && <button type="button" onClick={reset} disabled={pending}>Cancel</button>}
+    <section id="category-list" className="space-y-6">
+      <nav aria-label="Breadcrumb" className="flex items-center gap-2 text-sm text-muted">
+        <Link href="/dashboard">Dashboard</Link><span aria-hidden="true">?</span><span>Categories</span>
+      </nav>
+      <div className="flex flex-wrap items-center justify-between gap-5">
+        <div className="flex items-start gap-3">
+          <Layers className="mt-1 shrink-0 text-brand" size={36} />
+          <div>
+            <h1 className="text-3xl font-bold tracking-tight">{showForm ? "Categories & Subcategories" : subList ? "All Subcategories" : "All Categories"}</h1>
+            <p className="mt-1 text-sm text-muted">Create, manage and organize categories and subcategories for Post Ad.</p>
+          </div>
         </div>
-      </form>
-      <Notice message={message} />
-      <div className="overflow-hidden rounded-xl border border-white/12 bg-surface">
-        {categories.length === 0 && <p className="p-4 text-muted">No categories yet.</p>}
-        {parents.flatMap((parent) => [parent, ...categories.filter((category) => category.parentId === parent.id)]).map((category) => (
-          <div key={category.id} className={`flex flex-wrap items-center justify-between gap-3 border-b border-white/12 p-4 last:border-0 ${category.parentId ? "bg-surface-2 pl-7 sm:pl-10" : ""}`}>
-            <div>
-              <p className="font-bold">{category.name}</p>
-              <p className="mt-1 text-sm text-muted">{category.parentId ? "Subcategory" : "Category"} / {category.slug}</p>
-              <span className="mt-2 inline-block rounded-full border border-white/12 bg-surface-2 px-2.5 py-0.5 text-xs font-semibold">
-                {category.isPublished ? "Active" : "Inactive"}
-              </span>
+        <div className="flex flex-wrap gap-3">
+          <Link href="/categories?view=new" className={tabClass(true)}><Folder size={18} />Add Category</Link>
+          <Link href={showForm ? "/categories?view=new-subcategory" : "/categories?view=subcategories"} className={tabClass(showForm)}><GitFork size={18} />{showForm ? "Add Subcategory" : "Manage Subcategories"}</Link>
+        </div>
+      </div>
+      <dl className="grid grid-cols-2 gap-3 lg:grid-cols-4">
+          {stats.map(({ label, count, Icon, color }) => (
+            <div key={label} className="flex items-center gap-3 rounded-xl border border-[var(--theme-outline)] bg-surface p-3 shadow-sm">
+              <Icon size={38} className={"shrink-0 rounded-lg p-2 " + color} />
+              <div><dt className="text-xs text-muted">{label}</dt><dd className="text-xl font-bold">{count}</dd></div>
             </div>
-            <div className="flex flex-wrap gap-3 text-sm">
-              <button type="button" disabled={pending} className="rounded-lg border border-white/12 bg-surface px-3 py-2 font-medium" onClick={() => {
-                setEditingId(category.id);
-                setParentId(category.parentId ?? "");
-                setName(category.name);
-                setSlug(category.slug);
-                setManualSlug(true);
-              }}>Edit</button>
-              <button type="button" disabled={pending} className="rounded-lg border border-white/12 bg-surface px-3 py-2 font-medium" onClick={() => run(
-                () => request(`/admin/categories/${category.id}`, "PATCH", { isPublished: !category.isPublished }),
-                category.isPublished ? "Category deactivated." : "Category activated.",
-              )}>{category.isPublished ? "Deactivate" : "Activate"}</button>
-              <button type="button" disabled={pending} onClick={() => setDeleting(category)} className="rounded-lg border border-brand px-3 py-2 font-medium text-brand">Delete</button>
+          ))}
+      </dl>
+      <Notice message={message} />
+      <div className={"grid items-start gap-4 " + (showForm ? "xl:grid-cols-[minmax(270px,0.85fr)_minmax(0,2fr)]" : "")}>
+        {showForm && <form id="category-form" className="scroll-mt-24 overflow-hidden rounded-xl border border-[var(--theme-outline)] bg-surface shadow-sm"
+          onSubmit={(event) => {
+            event.preventDefault();
+            run(async () => {
+              const path = editingId ? "/admin/categories/" + editingId : "/admin/categories";
+              await request(path, editingId ? "PATCH" : "POST", {
+                name: name.trim(), slug: slug.trim(), isPublished: active, ...(!editingId && subForm ? { parentId } : {}),
+              });
+              reset();
+            }, editingId ? "Category saved." : parentId ? "Subcategory added." : "Category added.");
+          }}>
+          <h2 className="bg-red-700 px-5 py-4 text-lg font-bold text-white">
+            {editingId ? (subForm ? "Edit Subcategory" : "Edit Category") : (subForm ? "Add New Subcategory" : "Add New Category")}
+          </h2>
+          <div className="space-y-4 p-5">
+            {!editingId && <div className="grid grid-cols-2 gap-1 rounded-lg bg-surface-2 p-1">
+              <Link href="/categories?view=new" className={tabClass(!subForm)}>Category</Link>
+              <Link href="/categories?view=new-subcategory" className={tabClass(subForm)}>Subcategory</Link>
+            </div>}
+            <label className="block text-sm font-bold">
+              {subForm ? "Subcategory Name" : "Category Name"} <span className="text-brand">*</span>
+              <input id="category-name" required minLength={2} maxLength={100} value={name} className={field} placeholder={subForm ? "Enter subcategory name" : "Enter category name"}
+                onChange={(event) => {
+                  const value = event.target.value;
+                  setName(value);
+                  if (!manualSlug) setSlug(value.normalize("NFKD").toLowerCase().replace(/[\u0300-\u036f]/g, "")
+                    .replace(/[^a-z0-9]+/g, "-").slice(0, 100).replace(/^-+|-+$/g, ""));
+                }} />
+            </label>
+            <label className="block text-sm font-bold">
+              Slug <span className="text-brand">*</span>
+              <input required pattern="[a-z0-9]+(-[a-z0-9]+)*" maxLength={100} value={slug} className={field} placeholder={subForm ? "subcategory-slug" : "category-slug"}
+                onChange={(event) => { setManualSlug(true); setSlug(event.target.value); }} />
+              <span className="mt-2 block text-xs font-normal text-muted">URL-friendly name, e.g. category-name</span>
+            </label>
+            {subForm && <label className="block text-sm font-bold">
+              Parent Category <span className="text-brand">*</span>
+              <select required value={parentId} disabled={Boolean(editingId)} className={field} onChange={(event) => setParentId(event.target.value)}>
+                <option value="">Select parent category</option>
+                {parents.map((parent) => <option key={parent.id} value={parent.id}>{parent.name}</option>)}
+              </select>
+            </label>}
+            <fieldset>
+              <legend className="text-sm font-bold">Status</legend>
+              <div className="mt-2 flex flex-wrap gap-5 text-sm">
+                <label className="flex items-center gap-2"><input type="radio" name="category-status" checked={active} onChange={() => setActive(true)} className="accent-red-700" />Active</label>
+                <label className="flex items-center gap-2"><input type="radio" name="category-status" checked={!active} onChange={() => setActive(false)} className="accent-red-700" />Inactive</label>
+              </div>
+            </fieldset>
+            <div className="flex flex-wrap gap-2 border-t border-[var(--theme-outline)] pt-4">
+              <button disabled={pending} className="flex flex-1 items-center justify-center gap-2 rounded-lg bg-red-700 px-3 py-3 text-sm font-bold text-white hover:bg-red-800 disabled:opacity-50">
+                <Save size={17} />{editingId ? "Save Changes" : subForm ? "Save Subcategory" : "Save Category"}
+              </button>
+              <button type="button" className={tabClass(false)} onClick={reset} disabled={pending}>
+                <RotateCcw size={16} />{editingId ? "Cancel" : "Reset"}
+              </button>
             </div>
           </div>
-        ))}
+        </form>}
+        <div className="min-w-0 overflow-hidden rounded-xl border border-[var(--theme-outline)] bg-surface shadow-sm">
+          <div className="flex flex-wrap items-center justify-between gap-3 p-5">
+            <nav aria-label="Category lists" className="flex flex-wrap gap-2">
+              <Link href={showForm ? "/categories?view=new" : "/categories"} aria-current={!subList ? "page" : undefined} className={tabClass(!subList)}><Folder size={17} />All Categories ({parents.length})</Link>
+              <Link href={showForm ? "/categories?view=new-subcategory" : "/categories?view=subcategories"} aria-current={subList ? "page" : undefined} className={tabClass(subList)}><GitFork size={17} />All Subcategories ({subcategories.length})</Link>
+            </nav>
+            <label className="flex items-center gap-2 rounded-lg border border-[var(--theme-outline)] bg-surface-2 px-3 text-muted">
+              <Search size={17} />
+              <input type="search" aria-label="Search categories" placeholder="Search name or slug?" value={search} onChange={(event) => { setSearch(event.target.value); setPage(1); }} className="min-h-10 max-w-full bg-transparent text-sm text-paper" />
+            </label>
+          </div>
+          <div className="overflow-x-auto">
+            <table className="w-full min-w-[590px] text-left text-sm">
+              <thead className="bg-surface-2"><tr>{["#", subList ? "Subcategory Name" : "Category Name", "Slug", showForm && !subList ? "Type" : "Parent Category", "Status", "Actions"].map((header) => <th key={header} scope="col">{header}</th>)}</tr></thead>
+              <tbody>
+                {(subList
+                  ? filteredSubcategories.slice((currentPage - 1) * pageSize, currentPage * pageSize).map((category, index) => ({
+                    category, index: (currentPage - 1) * pageSize + index + 1, childCount: 0, expanded: false,
+                  }))
+                  : groups.flatMap(({ parent, children, visibleChildren, index }) => {
+                    const expanded = Boolean(query) || !collapsed.includes(parent.id);
+                    return [parent, ...(expanded ? visibleChildren : [])].map((category) => ({
+                      category, index: category.parentId ? null : index + 1, childCount: children.length, expanded,
+                    }));
+                  })).map(({ category, index, childCount, expanded }) => (
+                    <tr key={category.id}>
+                      <td>{index}</td>
+                      <td>
+                        {subList ? <span className="flex items-center gap-2 font-semibold"><GitFork size={17} className="shrink-0 text-violet-600 [[data-theme=dark]_&]:text-violet-300" />{category.name}</span> : category.parentId ? <span className="ml-2 border-l border-[var(--theme-outline)] pl-3 text-muted">{category.name}</span> : (
+                          <div className="flex items-center gap-2 font-bold">
+                            <Folder size={18} className="shrink-0 text-brand" />{category.name}
+                            {childCount > 0 && !query && <button type="button" className="rounded p-1 hover:bg-surface-2" aria-label={"Toggle subcategories for " + category.name} aria-expanded={expanded}
+                              onClick={() => setCollapsed((ids) => expanded ? [...ids, category.id] : ids.filter((id) => id !== category.id))}>
+                              <ChevronDown size={15} className={expanded ? "" : "-rotate-90"} />
+                            </button>}
+                          </div>
+                        )}
+                      </td>
+                      <td className="break-all text-muted">{category.slug}</td>
+                      <td>{showForm && !subList ? <span className={"whitespace-nowrap rounded-full px-2 py-1 text-xs font-semibold " + (category.parentId ? "bg-violet-500/15 text-violet-700 [[data-theme=dark]_&]:text-violet-300" : "bg-brand/10 text-brand")}>{category.parentId ? "Subcategory" : "Category"}</span> : category.parentId ? <span className="rounded-full bg-brand/10 px-2 py-1 text-xs font-semibold text-brand">{parentNames.get(category.parentId) ?? "?"}</span> : "?"}</td>
+                      <td><span className={"whitespace-nowrap rounded-full px-2 py-1 text-xs font-semibold " + (category.isPublished ? "bg-emerald-500/15 text-emerald-700 [[data-theme=dark]_&]:text-emerald-300" : "bg-surface-2 text-muted")}>{category.isPublished ? "? Active" : "Inactive"}</span></td>
+                      <td>
+                        <div className="flex items-center gap-1">
+                          <button type="button" disabled={pending} onClick={() => edit(category)} title="Edit" aria-label={"Edit " + category.name} className="rounded p-1.5 hover:bg-surface-2"><Pencil size={16} /></button>
+                          {!category.parentId && <Link href={"/categories?view=new-subcategory&parent=" + encodeURIComponent(category.id)} title="Add subcategory" aria-label={"Add subcategory to " + category.name} className="inline-flex items-center gap-1 whitespace-nowrap rounded p-1.5 hover:bg-surface-2">
+                            <GitFork size={16} />{!showForm && <span className="text-xs">Subcategories ({childCount})</span>}
+                          </Link>}
+                          <button type="button" disabled={pending} onClick={() => setDeleting(category)} title="Delete" aria-label={"Delete " + category.name} className="rounded p-1.5 text-brand hover:bg-surface-2"><Trash2 size={16} /></button>
+                        </div>
+                      </td>
+                    </tr>
+                ))}
+              </tbody>
+            </table>
+            {!(subList ? filteredSubcategories.length : groups.length) && <p className="p-5 text-center text-sm text-muted">{query ? "No matching categories." : "No categories yet."}</p>}
+          </div>
+          {subList && filteredSubcategories.length > 0 && <div className="flex flex-wrap items-center justify-between gap-3 p-5 text-sm">
+            <label className="flex items-center gap-2">Show
+              <select value={pageSize} onChange={(event) => { setPageSize(Number(event.target.value)); setPage(1); }} className="rounded-lg border border-[var(--theme-outline)] bg-surface-2 px-2 py-1">
+                {[10, 25, 50].map((size) => <option key={size} value={size}>{size}</option>)}
+              </select> entries
+            </label>
+            <div className="flex items-center gap-2">
+              <button type="button" disabled={currentPage === 1} onClick={() => setPage(currentPage - 1)} className="rounded border border-[var(--theme-outline)] px-3 py-1.5 disabled:opacity-40">Previous</button>
+              <span>Page {currentPage} of {pageCount}</span>
+              <button type="button" disabled={currentPage === pageCount} onClick={() => setPage(currentPage + 1)} className="rounded border border-[var(--theme-outline)] px-3 py-1.5 disabled:opacity-40">Next</button>
+            </div>
+          </div>}
+        </div>
       </div>
       <ConfirmationModal open={Boolean(deleting)} title="Delete category?"
         message={`Remove ${deleting?.name ?? "this category"} from the category list? Any subcategories will also be removed. Existing posts will be kept.`}
@@ -1204,7 +1362,7 @@ function CategoriesModule({ data }: { data: unknown }) {
           const id = deleting.id;
           setDeleting(undefined);
           run(async () => {
-            await request(`/admin/categories/${id}`, "DELETE");
+            await request("/admin/categories/" + id, "DELETE");
             if (editingId === id) reset();
           }, "Category deleted.");
         }} />
@@ -1257,7 +1415,7 @@ function BlogModule({ data, view, selectedId }: { data: unknown; view?: string; 
   return <BlogStudio key={`${view ?? "all"}:${selectedId ?? ""}`} posts={posts} view={view} selectedId={selectedId} />;
 }
 
-export function AdminModule({ module, initialData, blogView, blogId }: { module: ModuleName; initialData: unknown; blogView?: string; blogId?: string }) {
+export function AdminModule({ module, initialData, blogView, blogId, categoryView, categoryParent }: { module: ModuleName; initialData: unknown; blogView?: string; blogId?: string; categoryView?: string; categoryParent?: string }) {
   if (initialData === null)
     return (
       <Empty>
@@ -1267,7 +1425,7 @@ export function AdminModule({ module, initialData, blogView, blogId }: { module:
     );
   if (module === "profiles") return <ProfilesModule data={initialData} />;
   if (module === "users") return <UsersModule data={initialData} />;
-  if (module === "categories") return <CategoriesModule data={initialData} />;
+  if (module === "categories") return <CategoriesModule key={(categoryView ?? "") + ":" + (categoryParent ?? "")} data={initialData} view={categoryView} initialParent={categoryParent} />;
   if (module === "blog") return <BlogModule data={initialData} view={blogView} selectedId={blogId} />;
   if (module === "media") return <MediaModule data={initialData} />;
   if (module === "locations") return <LocationsModule data={initialData} />;

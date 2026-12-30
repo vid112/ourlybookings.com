@@ -8,14 +8,14 @@ import nodemailer from "nodemailer";
 export class OtpMailerService {
   constructor(private readonly config: ConfigService) {}
 
-  async sendCode(email: string, code: string, purpose: "REGISTRATION" | "PASSWORD_RESET" | "LOGIN") {
+  private mailTransport() {
     const host = this.config.get<string>("SMTP_HOST")?.trim();
     const user = this.config.get<string>("SMTP_USER")?.trim();
     const pass = this.config.get<string>("SMTP_PASS") || this.config.get<string>("SMTP_PASSWORD");
     const port = this.config.get<number>("SMTP_PORT") ?? 465;
     const from = this.config.get<string>("SMTP_FROM_EMAIL") || this.config.get<string>("SMTP_FROM") || user;
     if (!host || !user || !pass || !from) {
-      throw new ServiceUnavailableException("Email OTP service is not configured");
+      throw new ServiceUnavailableException("Email service is not configured");
     }
     const transporter = nodemailer.createTransport({
       host,
@@ -25,6 +25,22 @@ export class OtpMailerService {
       socketTimeout: 15000,
       auth: { user, pass },
     });
+    return { transporter, from };
+  }
+
+  async sendNotification(email: string, subject: string, text: string) {
+    const { transporter, from } = this.mailTransport();
+    const result = await transporter.sendMail({
+      from: { name: this.config.get<string>("SMTP_FROM_NAME") || "Ourly Bookings", address: from },
+      to: email,
+      subject,
+      text,
+    });
+    if (!result.accepted.length) throw new ServiceUnavailableException("Email delivery was refused");
+  }
+
+  async sendCode(email: string, code: string, purpose: "REGISTRATION" | "PASSWORD_RESET" | "LOGIN") {
+    const { transporter, from } = this.mailTransport();
     let logo: Buffer;
     try {
       logo = await readFile(path.resolve(__dirname, "../../assets/email-logo.png"));

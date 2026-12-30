@@ -223,6 +223,10 @@ export class RankProfileDto {
 
 export class CreateCategoryDto {
   @IsOptional()
+  @IsBoolean()
+  isPublished?: boolean;
+
+  @IsOptional()
   @IsString()
   @MinLength(1)
   @MaxLength(100)
@@ -277,6 +281,10 @@ export class UpdateCategoryDto {
 }
 
 export class SendPostNotificationDto {
+  @IsOptional()
+  @IsIn(["email", "website", "both"])
+  channel?: "email" | "website" | "both";
+
   @IsString()
   @MinLength(1)
   @MaxLength(500)

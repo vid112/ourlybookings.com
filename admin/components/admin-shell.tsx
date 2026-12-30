@@ -1,10 +1,10 @@
 "use client";
 
-import { usePathname } from "next/navigation";
+import { usePathname, useSearchParams } from "next/navigation";
 import Link from "next/link";
 import { NotificationCenter } from "./notification-center";
 import { useEffect, useRef, useState } from "react";
-import { Bell, LayoutDashboard, FileText, UsersRound, Layers, MapPinned, SearchCheck, MessageSquare, BarChart3, Settings, ExternalLink, Newspaper, Megaphone, CreditCard, ChevronDown, List, Plus, Menu, X, Trash2 } from "lucide-react";
+import { Bell, LayoutDashboard, FileText, UsersRound, Layers, MapPinned, SearchCheck, MessageSquare, BarChart3, Settings, ExternalLink, Newspaper, Megaphone, CreditCard, ChevronDown, List, Plus, Menu, X, Trash2, Search } from "lucide-react";
 import { useTrashCount } from "./post-trash";
 import { AdminLogout } from "./admin-logout";
 import { ThemeToggle } from "./theme-toggle";
@@ -21,6 +21,7 @@ const navigation = [
   [Layers, "Categories", "/categories"],
   [BarChart3, "Reports", "/analytics"],
   [CreditCard, "Payments", "/payments"],
+  [Megaphone, "Promotion Plans", "/promotion-plans"],
   [MapPinned, "Locations", "/locations"],
   [FileText, "Pages", "/pages"],
   [SearchCheck, "SEO", "/seo"],
@@ -31,12 +32,32 @@ const navigation = [
 export function AdminShell({ children, user }: { children: React.ReactNode; user: { email: string; roles: string[] } }) {
   const trashCount = useTrashCount("/admin/posts/trash");
   const path = usePathname();
+  const query = useSearchParams();
+  const categoryView = query.get("view");
+  const overview = path === "/" || path === "/dashboard";
+  const postsPage = path === "/profiles";
+  const searchVisible = overview || postsPage;
   const canSendNotifications = user.roles.some((role) => role === "Admin" || role === "Super Admin");
+  const [postsOpen, setPostsOpen] = useState<boolean | undefined>();
+  const showPostLinks = postsOpen ?? postsPage;
   const [pagesOpen, setPagesOpen] = useState(path.startsWith("/pages"));
+  const [categoriesOpen, setCategoriesOpen] = useState(path === "/categories");
   const [blogsOpen, setBlogsOpen] = useState(path === "/blog");
   const [menuOpen, setMenuOpen] = useState(false);
   const menuButton = useRef<HTMLButtonElement>(null);
   const closeButton = useRef<HTMLButtonElement>(null);
+  const searchInput = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    if (!searchVisible) return;
+    const focusSearch = (event: KeyboardEvent) => {
+      if (!(event.ctrlKey || event.metaKey) || event.key.toLowerCase() !== "k") return;
+      event.preventDefault();
+      searchInput.current?.focus();
+    };
+    window.addEventListener("keydown", focusSearch);
+    return () => window.removeEventListener("keydown", focusSearch);
+  }, [searchVisible]);
 
   useEffect(() => {
     if (!menuOpen) return;
@@ -56,7 +77,7 @@ export function AdminShell({ children, user }: { children: React.ReactNode; user
     };
   }, [menuOpen]);
   return (
-    <div className="admin-workspace">
+    <div className={"admin-workspace" + (overview || postsPage ? " admin-workspace--dashboard" : "")}>
       {menuOpen && <button type="button" className="admin-mobile-backdrop" aria-label="Close admin navigation"
         onClick={() => { setMenuOpen(false); menuButton.current?.focus(); }} />}
       <aside id="admin-sidebar" data-open={menuOpen} className="admin-sidebar">
@@ -65,7 +86,7 @@ export function AdminShell({ children, user }: { children: React.ReactNode; user
             onClick={() => { setMenuOpen(false); menuButton.current?.focus(); }}><X size={20} /></button>
         </div>
         <nav aria-label="Admin navigation">
-          {navigation.filter(([, , href]) => href !== "/notifications" || canSendNotifications).map(([Icon, label, href]) => href === "/pages" ? (
+          {navigation.filter(([, , href]) => (href !== "/notifications" && href !== "/promotion-plans") || canSendNotifications).map(([Icon, label, href]) => href === "/pages" ? (
             <div key={href} className="admin-blog-group">
               <button type="button" className="admin-blog-toggle" aria-expanded={pagesOpen}
                 aria-controls="admin-page-links" onClick={() => setPagesOpen((open) => !open)}>
@@ -74,6 +95,32 @@ export function AdminShell({ children, user }: { children: React.ReactNode; user
               {pagesOpen && <div id="admin-page-links" className="admin-blog-links">
                 <Link href="/pages/home" onClick={() => setMenuOpen(false)} aria-current={path === "/pages/home" ? "page" : undefined}>Home</Link>
                 <Link href="/pages" onClick={() => setMenuOpen(false)} aria-current={path === "/pages" ? "page" : undefined}>Page SEO</Link>
+              </div>}
+            </div>
+          ) : href === "/profiles" ? (
+            <div key={href} className="admin-blog-group">
+              <button type="button" className="admin-blog-toggle" aria-expanded={showPostLinks}
+                aria-controls="admin-post-links" aria-current={postsPage ? "page" : undefined}
+                onClick={() => setPostsOpen(!showPostLinks)}>
+                <Icon size={20} />Posts<ChevronDown size={16} className={showPostLinks ? "ml-auto rotate-180" : "ml-auto"} />
+              </button>
+              {(showPostLinks) && <div id="admin-post-links" className="admin-blog-links">
+                {[["", "All Posts"], ["pending", "Pending Review"], ["published", "Published"], ["rejected", "Rejected"], ["archived", "Archived"], ["draft", "Drafts"]].map(([status, title]) =>
+                  <Link key={status} href={status ? "/profiles?status=" + status : "/profiles"} onClick={() => setMenuOpen(false)}
+                    aria-current={postsPage && !query.get("view") && (query.get("status") ?? "") === status ? "page" : undefined}>{title}</Link>)}
+              </div>}
+            </div>
+          ) : href === "/categories" ? (
+            <div key={href} className="admin-blog-group">
+              <button type="button" className="admin-blog-toggle"
+                aria-expanded={categoriesOpen} aria-controls="admin-category-links" aria-current={path === href ? "page" : undefined}
+                onClick={() => setCategoriesOpen((open) => !open)}>
+                <Icon size={20} />Categories<ChevronDown size={16} className={categoriesOpen ? "ml-auto rotate-180" : "ml-auto"} />
+              </button>
+              {categoriesOpen && <div id="admin-category-links" className="admin-blog-links">
+                <Link href="/categories" onClick={() => setMenuOpen(false)} aria-current={path === href && categoryView !== "new" && categoryView !== "new-subcategory" ? "page" : undefined}><List size={17} />All Categories</Link>
+                <Link href="/categories?view=new" onClick={() => setMenuOpen(false)} aria-current={path === href && categoryView === "new" ? "page" : undefined}><Plus size={17} />Add Category</Link>
+                <Link href="/categories?view=new-subcategory" onClick={() => setMenuOpen(false)} aria-current={path === href && categoryView === "new-subcategory" ? "page" : undefined}><Plus size={17} />Add Subcategory</Link>
               </div>}
             </div>
           ) : href === "/locations" ? (
@@ -101,7 +148,15 @@ export function AdminShell({ children, user }: { children: React.ReactNode; user
             <button ref={menuButton} type="button" className="admin-mobile-menu" aria-label="Open admin navigation"
               aria-expanded={menuOpen} aria-controls="admin-sidebar" onClick={() => setMenuOpen(true)}><Menu size={20} /></button>
             <div className="admin-mobile-brand"><Logo /></div>
-            <span className="hidden font-semibold sm:inline">{path === "/pages/home" ? <>Pages / <strong>Home</strong></> : "Ourly Bookings administration"}</span>
+            {searchVisible ? <form action={postsPage ? "/profiles" : "/dashboard"} className="admin-dash-search" role="search">
+              {(postsPage ? ["status", "category", "city", "owner", "from", "to", "size"] : ["days", "metric"]).map((key) => {
+                const value = query.get(key);
+                return value ? <input key={key} type="hidden" name={key} value={value} /> : null;
+              })}
+              <button type="submit" aria-label="Search recent posts"><Search size={19} /></button>
+              <input ref={searchInput} key={query.get("q") ?? ""} type="search" name="q" maxLength={100} defaultValue={query.get("q") ?? ""} aria-label="Search posts by title, owner or category" placeholder="Search posts by title, owner or category..." />
+              <kbd>Ctrl + K</kbd>
+            </form> : <span className="hidden font-semibold sm:inline">{path === "/pages/home" ? <>Pages / <strong>Home</strong></> : "Ourly Bookings administration"}</span>}
           </div>
           <div className="flex items-center gap-3">
             <a href={process.env.NEXT_PUBLIC_FRONTEND_URL || (process.env.NODE_ENV === "development" ? "http://localhost:3000" : "https://ourlybookings.com")} target="_blank" rel="noreferrer"

@@ -65,5 +65,6 @@ export class SubmitAdvertiserAdDto {
   @IsIn(["PRIME", "VIP", "HIGHLIGHT"])
   promotionPlan: "PRIME" | "VIP" | "HIGHLIGHT";
   @IsString() paymentProofMediaId: string;
+  @IsOptional() @IsInt() @Min(1) @Max(1_000_000) quotedAmount?: number;
   @IsOptional() @IsString() @MaxLength(100) paymentReference?: string;
 }

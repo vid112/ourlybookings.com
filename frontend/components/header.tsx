@@ -5,6 +5,7 @@ import Link from "next/link";
 import { useCallback, useEffect, useState } from "react";
 import { AdvancedSearchModal } from "@/components/advanced-search-modal";
 import { Logo } from "@/components/logo";
+import { NotificationCenter } from "@/components/notification-center";
 import { ThemeToggle } from "@/components/theme-toggle";
 
 const navigation = [
@@ -84,13 +85,14 @@ export function Header() {
             >
               Post Ad
             </Link>
-            {advertiserName && (
-              <Link href="/account" className="header-control rounded-2xl px-2 text-sm font-semibold text-paper hover:border-[var(--theme-red)]" aria-label={`${advertiserFirstName} dashboard`} title="Go to dashboard">
+          </div>
+          {advertiserName && <NotificationCenter scope="advertiser" />}
+          {advertiserName && (
+              <Link href="/account" className="header-control header-advertiser-account rounded-2xl px-2 text-sm font-semibold text-paper hover:border-[var(--theme-red)]" aria-label={`${advertiserFirstName} dashboard`} title="Go to dashboard">
                 <span className="grid size-8 shrink-0 place-items-center rounded-full bg-[var(--theme-red)] font-bold text-white" aria-hidden="true">{advertiserInitial}</span>
                 <span className="max-w-24 truncate">{advertiserFirstName}</span>
               </Link>
-            )}
-          </div>
+          )}
           <button
             type="button"
             onClick={() => setOpen((value) => !value)}

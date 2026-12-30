@@ -1,3 +1,4 @@
+import { getPromotionSettings } from "./promotion-settings";
 import { NotificationsService } from "../notifications/notifications.service";
 import { listPostTrash, movePostToTrash, restorePost } from "../../prisma/post-trash";
 import {
@@ -51,12 +52,6 @@ class CityRequestDto {
   name: string;
 }
 
-const promotionPlans = {
-  PRIME: { amount: 450, priority: 100 },
-  VIP: { amount: 750, priority: 200 },
-  HIGHLIGHT: { amount: 1000, priority: 300 },
-} as const;
-
 @ApiTags("advertiser")
 @ApiCookieAuth("ourly_post_ad_access")
 @UseGuards(AuthGuard)
@@ -93,7 +88,7 @@ export class AdvertiserController {
         where: { ownerId: request.user.id, status: "PUBLISHED", AND: [{ OR: [{ deletedAt: null }, { deletedAt: { isSet: false } }] }] },
       }),
       this.prisma.profile.count({
-        where: { ownerId: request.user.id, status: "ARCHIVED" },
+        where: { ownerId: request.user.id, status: "ARCHIVED", OR: [{ deletedAt: null }, { deletedAt: { isSet: false } }] },
       }),
       this.prisma.profile.count({
         where: {
@@ -147,10 +142,16 @@ export class AdvertiserController {
         media: { orderBy: { sortOrder: "asc" }, include: { media: true } },
       },
     });
+    const views = ads.length ? await this.prisma.analyticsEvent.groupBy({
+      by: ["profileId"],
+      where: { type: "PROFILE_VIEW", profileId: { in: ads.map(({ id }) => id) } },
+      _count: { _all: true },
+    }) : [];
+    const viewsByAd = new Map(views.map((row) => [row.profileId, row._count._all]));
     const secret = this.config.getOrThrow<string>("POST_AD_JWT_SECRET");
     const localFrontend = this.config.get<string>("NODE_ENV") === "development"
       ? this.config.get<string>("FRONTEND_URL")?.replace(/\/$/, "") : undefined;
-    return ads.map((ad) => ({ ...ad, media: ad.media.map((item) => ({
+    return ads.map((ad) => ({ ...ad, views: viewsByAd.get(ad.id) ?? 0, media: ad.media.map((item) => ({
       ...item, media: { ...item.media, secureUrl: signedPreviewUrl(
         localFrontend ? `${localFrontend}/api/ad-media/${item.media.id}` : item.media.secureUrl,
         item.media.id, request.user.id, secret,
@@ -424,13 +425,19 @@ export class AdvertiserController {
       select: { id: true, secureUrl: true },
     });
     if (!paymentProof) throw new BadRequestException("Upload a valid payment screenshot");
-    const plan = promotionPlans[dto.promotionPlan];
+    const { plans } = await getPromotionSettings(this.prisma);
+    const plan = plans[dto.promotionPlan];
     const preservePayment = profile.paymentStatus === "PAID"
       && profile.promotionPlan === dto.promotionPlan
       && profile.paymentProofMediaId === paymentProof.id;
     if (profile.paymentStatus === "PAID" && profile.promotionPlan !== dto.promotionPlan
       && profile.paymentProofMediaId === paymentProof.id) {
       throw new BadRequestException("Upload a new payment screenshot for the selected promotion plan");
+    }
+    const previousTerms = profile.promotionPlan === dto.promotionPlan && profile.paymentProofMediaId === paymentProof.id
+      && (profile.paymentStatus === "PAID" || profile.paymentStatus === "PENDING");
+    if (!previousTerms && dto.quotedAmount !== undefined && dto.quotedAmount !== plan.amount) {
+      throw new ConflictException("The promotion price changed. Refresh Post Ad and review the current price before submitting.");
     }
     const audience = "advertiser:" + request.user.id;
     const result = await this.prisma.$transaction(async (tx) => {
@@ -440,9 +447,9 @@ export class AdvertiserController {
         moderationStatus: "PENDING",
         paymentStatus: preservePayment ? "PAID" : "PENDING",
         promotionPlan: dto.promotionPlan,
-        promotionAmount: plan.amount,
-        promotionDurationDays: 3,
-        promotionWindow: "Daily 6 PM–3 PM",
+        promotionAmount: previousTerms ? profile.promotionAmount : plan.amount,
+        promotionDurationDays: previousTerms ? profile.promotionDurationDays : plan.durationDays,
+        promotionWindow: previousTerms ? profile.promotionWindow : plan.window,
         paymentProofMediaId: paymentProof.id,
         paymentProofUrl: paymentProof.secureUrl,
         paymentReference: preservePayment ? profile.paymentReference : dto.paymentReference,
@@ -453,7 +460,7 @@ export class AdvertiserController {
           promotionStartsAt: null,
           promotionEndsAt: null,
         } : {}),
-        adminPriority: plan.priority,
+        adminPriority: previousTerms ? profile.adminPriority : plan.priority,
         moderationMessage: preservePayment
           ? "Updated advertisement submitted for admin approval."
           : "Payment proof submitted. Waiting for admin verification.",

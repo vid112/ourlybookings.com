@@ -18,6 +18,17 @@ export function NotificationCenter({ scope }: { scope: "admin" | "advertiser" })
   const [connected, setConnected] = useState(false);
 
   useEffect(() => {
+    if (scope !== "advertiser") return;
+    const openInbox = () => {
+      setOpen(true);
+      setUnread(0);
+      setLatest(undefined);
+    };
+    window.addEventListener("ourly:open-advertiser-notifications", openInbox);
+    return () => window.removeEventListener("ourly:open-advertiser-notifications", openInbox);
+  }, [scope]);
+
+  useEffect(() => {
     if (!latest) return;
     const timer = setTimeout(() => setLatest(undefined), 6500);
     return () => clearTimeout(timer);
@@ -94,16 +105,16 @@ export function NotificationCenter({ scope }: { scope: "admin" | "advertiser" })
   }, [scope]);
 
   return (
-    <div className="relative z-20 inline-block">
+    <div className="advertiser-notification-center relative z-20 inline-flex shrink-0">
       <button type="button" aria-expanded={open} aria-label={unread ? `Notifications (${unread} new)` : "Notifications"}
         title="Notifications"
-        className="relative inline-flex size-11 items-center justify-center rounded-xl border border-current/15 bg-surface"
+        className="header-control advertiser-notification-trigger relative size-11 bg-surface text-paper"
         onClick={() => { setOpen(!open); setUnread(0); setLatest(undefined); }}>
         <Bell size={20} aria-hidden="true" />
         {unread > 0 && <span aria-hidden="true" className="absolute -right-1 -top-1 min-w-5 rounded-full bg-brand px-1 text-xs font-bold leading-5 text-white">{unread}</span>}
       </button>
       {!open && latest && (
-        <div role="status" className="absolute right-0 mt-2 w-[min(19rem,calc(100vw-5.5rem))] rounded-xl border border-current/15 bg-surface-2 p-3 shadow-xl">
+        <div role="status" className="advertiser-notification-panel absolute right-0 top-full mt-2 w-[min(19rem,calc(100vw-2rem))] rounded-xl border border-[var(--theme-outline)] bg-surface p-3 text-paper shadow-xl">
           <a href={latest.href} className="block text-sm">
             <strong className="block">{latest.title}</strong>
             <span className="block break-words text-muted">{latest.message}</span>
@@ -111,7 +122,7 @@ export function NotificationCenter({ scope }: { scope: "admin" | "advertiser" })
         </div>
       )}
       {open && (
-        <section aria-label="Notifications" className="absolute right-0 mt-2 w-[min(19rem,calc(100vw-5.5rem))] rounded-xl border border-current/15 bg-surface-2 p-3 shadow-xl">
+        <section aria-label="Notifications" className="advertiser-notification-panel absolute right-0 top-full mt-2 w-[min(19rem,calc(100vw-2rem))] rounded-xl border border-[var(--theme-outline)] bg-surface p-3 text-paper shadow-xl">
           <h2 className="mb-2 text-sm font-bold">Notifications</h2>
           {permission === "default" && (
             <button type="button" className="rounded-lg bg-brand px-3 py-2 text-sm font-bold text-white"

@@ -80,4 +80,9 @@ export class CreateProfileDto {
   status?: "DRAFT" | "SCHEDULED" | "PUBLISHED" | "ARCHIVED";
 }
 
-export class UpdateProfileDto extends PartialType(CreateProfileDto) {}
+export class UpdateProfileDto extends PartialType(CreateProfileDto) {
+  @IsOptional()
+  @IsString()
+  @MaxLength(100)
+  adTitle?: string;
+}

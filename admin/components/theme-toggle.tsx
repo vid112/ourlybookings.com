@@ -1,5 +1,6 @@
 "use client";
 
+import { ChevronDown, SunMoon } from "lucide-react";
 import { useSyncExternalStore } from "react";
 
 const key = "ourly-theme";
@@ -31,13 +32,17 @@ function preference() {
 export function ThemeToggle() {
   const choice = useSyncExternalStore(subscribe, preference, () => "light");
   return (
-    <select aria-label="Color theme" className="theme-toggle" value={choice} onChange={(event) => {
-      localStorage.setItem(key, event.target.value);
-      window.dispatchEvent(new Event(changed));
-    }}>
-      <option value="light">Light</option>
-      <option value="dark">Dark</option>
-      <option value="system">System</option>
-    </select>
+    <label className="admin-theme-control">
+      <SunMoon aria-hidden="true" size={17} />
+      <select aria-label="Color theme" className="theme-toggle" value={choice} onChange={(event) => {
+        localStorage.setItem(key, event.target.value);
+        window.dispatchEvent(new Event(changed));
+      }}>
+        <option value="light">Light</option>
+        <option value="dark">Dark</option>
+        <option value="system">System</option>
+      </select>
+      <ChevronDown aria-hidden="true" size={14} />
+    </label>
   );
 }
