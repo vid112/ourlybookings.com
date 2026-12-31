@@ -290,7 +290,7 @@ export async function getHomeBanner() {
     };
   }
   const hero = rowSettings("hero");
-  return { image: hero.visible ? image : undefined, href: hero.href ?? href, title: hero.title ?? title, newTab: hero.newTab, rowSettings, extraTrending: rows.flatMap((item) => item && typeof item === "object" && "id" in item && typeof item.id === "string" && /^trending-[a-f0-9-]{36}$/.test(item.id) ? [item.id] : []).slice(0, 30), sectionVisible: (name: string) => editor?.visibility?.[name] !== false };
+  return { image: hero.visible ? image ?? "/images/home-hero-banner.webp" : undefined, href: hero.href ?? href, title: hero.title ?? title, newTab: hero.newTab, rowSettings, extraTrending: rows.flatMap((item) => item && typeof item === "object" && "id" in item && typeof item.id === "string" && /^trending-[a-f0-9-]{36}$/.test(item.id) ? [item.id] : []).slice(0, 30), sectionVisible: (name: string) => editor?.visibility?.[name] !== false };
 }
 
 export async function getIndexableCategories() {
