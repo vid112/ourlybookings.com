@@ -1,5 +1,7 @@
 "use client";
 
+import { profilePath } from "@/lib/profile-path";
+
 import { useEffect } from "react";
 
 export function BlogViewTracker({ slug }: { slug: string }) {
@@ -23,7 +25,7 @@ function ViewTracker({ slug, profileId }: { slug: string; profileId?: string }) 
       method: "POST",
       headers: { "content-type": "application/json" },
       body: JSON.stringify(profileId
-        ? { sessionId, type: "PROFILE_VIEW", page: `/profiles/${slug}`, profileId }
+        ? { sessionId, type: "PROFILE_VIEW", page: profilePath({ slug, id: profileId }), profileId }
         : { sessionId, type: "PAGE_VIEW", page: `/blog/${slug}` }),
       keepalive: true,
     }).catch(() => undefined);

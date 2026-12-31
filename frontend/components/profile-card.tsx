@@ -1,3 +1,4 @@
+import { profilePath } from "@/lib/profile-path";
 import { BadgeCheck, Languages, MapPin } from "lucide-react";
 import Image from "next/image";
 import Link from "next/link";
@@ -6,7 +7,7 @@ import type { DirectoryProfile } from "@/lib/directory";
 export function ProfileCard({ profile }: { profile: DirectoryProfile }) {
   return (
     <article className="group overflow-hidden rounded-[24px] border border-white/12 bg-surface transition hover:-translate-y-1 hover:border-brand/45">
-      <Link href={`/profiles/${profile.slug}`} className="block">
+      <Link href={profilePath(profile)} className="block">
         <div className="relative aspect-[4/5] overflow-hidden bg-surface-2">
           <Image
             src={profile.image}

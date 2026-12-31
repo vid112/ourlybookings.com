@@ -18,10 +18,10 @@
   position: relative;
   isolation: isolate;
   overflow: hidden;
-  width: min(100%, 690px);
-  border: 3px solid #fff8fa;
-  border-radius: clamp(24px, 4vw, 38px);
-  padding: clamp(24px, 5vw, 48px) clamp(20px, 6vw, 50px);
+  width: min(100%, 480px);
+  border: 2px solid #fff8fa;
+  border-radius: 22px;
+  padding: clamp(18px, 4vw, 26px) clamp(16px, 5vw, 30px);
   background: radial-gradient(ellipse at 50% 42%, #fff 5%, #fff5f8 65%, #fbe0e8 100%);
   color: #15151d;
   text-align: center;
@@ -65,7 +65,7 @@
 }
 
 .icon {
-  width: clamp(52px, 9vw, 74px);
+  width: clamp(36px, 8vw, 46px);
   height: auto;
   margin-inline: auto;
   color: var(--age-accent);
@@ -77,8 +77,8 @@
 }
 
 .title {
-  margin-block: 12px clamp(18px, 4vw, 30px);
-  font-size: clamp(28px, 5.5vw, 48px);
+  margin-block: 8px 14px;
+  font-size: clamp(24px, 5.5vw, 32px);
   font-weight: 800;
   line-height: 1.08;
   letter-spacing: -0.04em;
@@ -91,7 +91,7 @@
 .copy {
   margin-inline: auto;
   max-width: 57ch;
-  font-size: clamp(15px, 2.7vw, 23px);
+  font-size: clamp(14px, 2.7vw, 16px);
   line-height: 1.55;
   text-wrap: pretty;
 }
@@ -99,7 +99,7 @@
 .divider {
   position: relative;
   height: 1px;
-  margin: clamp(21px, 5vw, 34px) 3%;
+  margin: 16px 3%;
   background: var(--age-line);
 }
 
@@ -107,7 +107,7 @@
   position: absolute;
   inset: 50% auto auto 50%;
   width: 18%;
-  height: 6px;
+  height: 4px;
   border-radius: 99px;
   background: var(--age-accent);
   transform: translate(-50%, -50%);
@@ -117,19 +117,19 @@
 .actions {
   display: grid;
   grid-template-columns: 1.2fr 1fr;
-  gap: clamp(10px, 4vw, 28px);
-  margin-top: clamp(22px, 6vw, 40px);
+  gap: 12px;
+  margin-top: 18px;
 }
 
 .enter,
 .exit {
   display: grid;
-  min-height: clamp(48px, 10vw, 72px);
+  min-height: 44px;
   place-items: center;
   border: 2px solid transparent;
-  border-radius: clamp(12px, 3vw, 18px);
+  border-radius: 12px;
   padding: 8px 10px;
-  font-size: clamp(15px, 3.3vw, 27px);
+  font-size: clamp(14px, 3.3vw, 16px);
   font-weight: 800;
   line-height: 1.2;
 }
@@ -163,18 +163,18 @@
   position: fixed;
   z-index: 190;
   inset-inline: 0;
-  bottom: max(1rem, env(safe-area-inset-bottom));
+  bottom: max(0.625rem, env(safe-area-inset-bottom));
   isolation: isolate;
   display: grid;
   grid-template-columns: auto minmax(0, 1fr) auto;
   align-items: center;
-  gap: clamp(12px, 2.4vw, 26px);
-  width: min(calc(100% - 2rem), 960px);
+  gap: 8px;
+  width: min(calc(100% - 1.25rem), 480px);
   margin-inline: auto;
   overflow: hidden;
-  border: 2px solid transparent;
-  border-radius: clamp(16px, 3vw, 26px);
-  padding: clamp(12px, 2.5vw, 28px);
+  border: 1px solid transparent;
+  border-radius: 12px;
+  padding: 6px 8px;
   background: var(--cookie-panel) padding-box, var(--cookie-border) border-box;
   color: #191427;
   box-shadow: 0 15px 46px rgb(25 9 24 / 28%);
@@ -215,7 +215,7 @@
 
 .cookieIcon {
   display: grid;
-  width: clamp(42px, 7vw, 88px);
+  width: 30px;
   aspect-ratio: 1;
   place-items: center;
   border-radius: 23%;
@@ -229,21 +229,19 @@
 }
 
 .cookieCopy {
-  border-inline-start: 2px solid #e83f70;
-  padding-inline-start: clamp(12px, 2.4vw, 26px);
-  font-size: clamp(15px, 2.1vw, 26px);
+  font-size: 13px;
   font-weight: 500;
-  line-height: 1.45;
+  line-height: 1.35;
   text-wrap: pretty;
 }
 
 .cookieAccept {
   min-height: 44px;
-  border-radius: clamp(10px, 2vw, 16px);
-  padding: clamp(10px, 1.4vw, 17px) clamp(16px, 3vw, 33px);
+  border-radius: 10px;
+  padding: 6px 11px;
   background: linear-gradient(#ff174a, #d40029);
   color: #fff;
-  font-size: clamp(16px, 2.1vw, 25px);
+  font-size: 13px;
   font-weight: 800;
   box-shadow: 0 6px 19px rgb(211 0 42 / 22%);
   cursor: pointer;
@@ -251,16 +249,4 @@
 
 .cookieAccept:hover {
   background: linear-gradient(#e80037, #b80024);
-}
-
-@media (max-width: 520px) {
-  .cookieNotice {
-    grid-template-columns: auto minmax(0, 1fr);
-    width: calc(100% - 1.25rem);
-  }
-
-  .cookieAccept {
-    grid-column: 2;
-    justify-self: end;
-  }
 }

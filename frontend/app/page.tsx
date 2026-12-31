@@ -205,7 +205,7 @@ export default async function HomePage() {
             {popularLocations.filter(activeCity).map((city) => {
               const setting = homeBanner.rowSettings(city.citySlug);
               if (!setting.visible) return null;
-              const href = setting.href ?? `/india/${city.stateSlug}/${city.citySlug}`;
+              const href = setting.href ?? `/${city.stateSlug}/${city.citySlug}`;
               const title = setting.title ?? city.name;
               const Card = href ? Link : "div";
               return (
@@ -246,7 +246,7 @@ export default async function HomePage() {
             {topTenCities.filter(activeCity).map((city, index) => (
               <Link
                 key={city.citySlug}
-                href={`/india/${city.stateSlug}/${city.citySlug}`}
+                href={`/${city.stateSlug}/${city.citySlug}`}
                 className="top-ten-city-pill inline-flex items-center gap-3 rounded-full border px-4 py-3 text-sm font-semibold transition hover:-translate-y-0.5 sm:text-base"
               >
                 <span className="top-ten-city-rank grid size-8 shrink-0 place-items-center rounded-full text-xs font-bold">
@@ -272,7 +272,7 @@ export default async function HomePage() {
             {[
               ...(directoryOptions?.categories ?? []).map((category, index) => ({
                 id: `category-${category.id}`, title: category.name,
-                href: `/profiles?category=${encodeURIComponent(category.slug)}`,
+                href: `/${category.slug}`,
                 image: category.imageUrl || (previewPortraits[index % previewPortraits.length] ?? previewPortraits[0]),
               })),
               { id: "category-link-profiles", title: "Browse All Profiles", href: "/profiles", image: "/trending-preview/portrait-6.png" },

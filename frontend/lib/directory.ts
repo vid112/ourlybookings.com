@@ -69,6 +69,7 @@ type ApiProfile = {
   availabilitySlots?: string[];
   languages: string[];
   shortIntro: string;
+  subcategory?: string;
   fullBio?: string;
   availability?: string;
   pricingNotes?: string;
@@ -116,6 +117,7 @@ export type DirectoryOptions = {
     states: DirectoryState[];
   }[];
   categories: { id: string; name: string; slug: string; description?: string; imageUrl?: string }[];
+  subcategories?: { id: string; name: string; slug: string; parentId: string }[];
   services: { id: string; name: string; slug: string }[];
 };
 
@@ -193,6 +195,7 @@ export async function getDirectoryProfiles(filters?: {
   city?: string;
   area?: string;
   category?: string;
+  subcategory?: string;
   service?: string;
   gender?: string;
   ethnicity?: string;
@@ -204,7 +207,7 @@ export async function getDirectoryProfiles(filters?: {
   placeOfService?: string;
 }) {
   const search = new URLSearchParams();
-  Object.entries(filters ?? {}).forEach(([key, value]) => value && search.set(key, value));
+  Object.entries(filters ?? {}).forEach(([key, value]) => key !== "subcategory" && value && search.set(key, value));
   // Moderated listings must become visible as soon as an administrator approves
   // them. Keeping this request out of Next's data cache also makes removals and
   // rejection changes take effect immediately on every directory page.
@@ -218,6 +221,7 @@ if (!profiles) {
 }
 
 return profiles
+  .filter((profile) => !filters?.subcategory || profile.subcategory === filters.subcategory)
   .map(fromApi)
   .filter(
     (profile): profile is DirectoryProfile =>
@@ -308,8 +312,12 @@ export async function getDirectoryLocation(stateSlug: string, citySlug?: string)
   return publicApi<DirectoryState>(path, true);
 }
 export type SitemapProfile = {
+  id: string;
   slug: string;
   updatedAt?: string;
+  locations: { state: string; city: string }[];
+  categories: string[];
+  subcategory?: string;
 };
 
 export async function getProfilesForSitemap(): Promise<SitemapProfile[]> {
@@ -329,7 +337,11 @@ export async function getProfilesForSitemap(): Promise<SitemapProfile[]> {
         profile.slug.trim().length > 0
     )
     .map((profile) => ({
+      id: profile.id,
       slug: profile.slug,
       updatedAt: profile.updatedAt ?? profile.publishedAt,
+      locations: profile.locations.map(({ city }) => ({ state: city.state.slug, city: city.slug })),
+      categories: profile.categories.map(({ category }) => category.slug),
+      subcategory: profile.subcategory,
     }));
 }

@@ -1,3 +1,4 @@
+import { profilePath } from "@/lib/profile-path";
 import { BadgeCheck, Languages, MapPin } from "lucide-react";
 import Image from "next/image";
 import Link from "next/link";
@@ -12,7 +13,7 @@ export function ProfileListItem({ profile }: { profile: DirectoryProfile }) {
   return (
     <article className="profile-list-card group grid min-h-44 grid-cols-[112px_minmax(0,1fr)] overflow-hidden rounded-[20px] border border-white/12 shadow-[0_16px_42px_rgba(0,0,0,0.2)] transition hover:border-brand/45 sm:min-h-52 sm:grid-cols-[176px_minmax(0,1fr)] lg:grid-cols-[205px_minmax(0,1fr)]">
       <Link
-        href={`/profiles/${profile.slug}`}
+        href={profilePath(profile)}
         className="relative row-span-2 min-h-36 overflow-hidden bg-surface-2 sm:row-span-1 sm:min-h-full"
         aria-label={`View ${profile.name}'s profile`}
       >
@@ -29,7 +30,7 @@ export function ProfileListItem({ profile }: { profile: DirectoryProfile }) {
         <div className="min-w-0 px-3 pt-3 sm:p-0">
           <div className="flex items-start justify-between gap-3">
             <div className="min-w-0">
-              <Link href={`/profiles/${profile.slug}`} className="hover:text-brand">
+              <Link href={profilePath(profile)} className="hover:text-brand">
                 <h3 className="line-clamp-2 font-display text-sm font-bold leading-5 tracking-[-0.025em] text-paper sm:text-xl sm:leading-7 lg:text-2xl">
                   {title}
                 </h3>

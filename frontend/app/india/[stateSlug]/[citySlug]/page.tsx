@@ -1,3 +1,4 @@
+import { profilePath } from "@/lib/profile-path";
 import { pageMetadata } from "@/lib/page-seo";
 import type { Metadata } from "next";
 import Link from "next/link";
@@ -35,7 +36,7 @@ async function defaultMetadata({ params }: CityPageProps): Promise<Metadata> {
       `call girl contact number ${city.name}`,
       `female escorts ${city.name}`,
     ],
-    alternates: { canonical: `/india/${stateSlug}/${citySlug}` },
+    alternates: { canonical: `/${stateSlug}/${citySlug}` },
   };
 }
 
@@ -57,14 +58,14 @@ export default async function CityPage({ params, searchParams }: CityPageProps) 
     "@type": "CollectionPage",
     name: `${city.name} Call Girls & Escorts (${state.name})`,
     description: `Directory of verified call girls and independent adult escorts in ${city.name}, ${state.name}.`,
-    url: `https://ourlybookings.com/india/${state.slug}/${city.slug}`,
+    url: `https://ourlybookings.com/${state.slug}/${city.slug}`,
     breadcrumb: {
       "@type": "BreadcrumbList",
       itemListElement: [
         { "@type": "ListItem", position: 1, name: "Home", item: "https://ourlybookings.com" },
         { "@type": "ListItem", position: 2, name: "India", item: "https://ourlybookings.com/india" },
-        { "@type": "ListItem", position: 3, name: `${state.name} Call Girls`, item: `https://ourlybookings.com/india/${state.slug}` },
-        { "@type": "ListItem", position: 4, name: `${city.name} Call Girls`, item: `https://ourlybookings.com/india/${state.slug}/${city.slug}` },
+        { "@type": "ListItem", position: 3, name: `${state.name} Call Girls`, item: `https://ourlybookings.com/${state.slug}` },
+        { "@type": "ListItem", position: 4, name: `${city.name} Call Girls`, item: `https://ourlybookings.com/${state.slug}/${city.slug}` },
       ],
     },
   };
@@ -89,7 +90,7 @@ export default async function CityPage({ params, searchParams }: CityPageProps) 
         <Breadcrumbs
           items={[
             { label: "India", href: "/india" },
-            { label: `${state.name} Call Girls`, href: `/india/${state.slug}` },
+            { label: `${state.name} Call Girls`, href: `/${state.slug}` },
             { label: `${city.name} Call Girls` },
           ]}
         />
@@ -149,7 +150,7 @@ export default async function CityPage({ params, searchParams }: CityPageProps) 
                 <div className="flex flex-1 flex-col justify-between p-4 sm:p-5">
                   <div>
                     <Link
-                      href={`/profiles/${profile.slug || profile.id}`}
+                      href={profilePath({ slug: profile.slug, id: profile.id })}
                       className="font-display text-base font-bold uppercase tracking-tight text-brand transition group-hover:underline sm:text-lg"
                     >
                       {profile.adTitle || `FULL CASH PAYMENT NO ADVANCE CALL GIRL SERVICE ${city.name.toUpperCase()}`}
@@ -208,7 +209,7 @@ export default async function CityPage({ params, searchParams }: CityPageProps) 
             {categoriesSilo.map((cat) => (
               <Link
                 key={cat.slug}
-                href={`/india/${state.slug}/${city.slug}?category=${cat.slug}`}
+                href={`/${state.slug}/${city.slug}/${cat.slug}`}
                 className="flex items-center justify-between rounded-xl border border-white/10 bg-white/[0.02] p-4 text-sm font-bold text-white transition hover:border-brand hover:bg-white/[0.05] hover:text-brand"
               >
                 <span className="flex items-center gap-3">
@@ -240,5 +241,5 @@ export default async function CityPage({ params, searchParams }: CityPageProps) 
 
 export async function generateMetadata(props: CityPageProps) {
   const route = await props.params;
-  return pageMetadata(`/india/${route.stateSlug}/${route.citySlug}`, await defaultMetadata(props));
+  return pageMetadata(`/${route.stateSlug}/${route.citySlug}`, await defaultMetadata(props));
 }

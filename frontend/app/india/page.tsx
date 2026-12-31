@@ -108,7 +108,7 @@ export default async function IndiaDirectoryPage() {
             {metros.map((metro) => (
               <Link
                 key={metro.citySlug}
-                href={`/india/${metro.stateSlug}/${metro.citySlug}`}
+                href={`/${metro.stateSlug}/${metro.citySlug}`}
                 className="group flex flex-col justify-between rounded-xl border border-white/10 bg-surface p-3 transition hover:border-brand hover:bg-brand/10"
               >
                 <span className="text-xs font-semibold text-white group-hover:text-brand sm:text-sm">
@@ -147,13 +147,13 @@ export default async function IndiaDirectoryPage() {
               >
                 <div className="flex flex-wrap items-center justify-between gap-3 border-b border-white/10 pb-3">
                   <Link
-                    href={`/india/${state.slug}`}
+                    href={`/${state.slug}`}
                     className="font-display text-lg font-bold text-white transition hover:text-brand sm:text-xl"
                   >
                     {state.name} Escorts & Call Girls
                   </Link>
                   <Link
-                    href={`/india/${state.slug}`}
+                    href={`/${state.slug}`}
                     className="text-xs font-semibold text-brand hover:underline"
                   >
                     View All {state.name} Cities &rarr;
@@ -164,7 +164,7 @@ export default async function IndiaDirectoryPage() {
                   {state.cities.slice(0, 12).map((city) => (
                     <Link
                       key={city.slug}
-                      href={`/india/${state.slug}/${city.slug}`}
+                      href={`/${state.slug}/${city.slug}`}
                       className="rounded-lg border border-white/5 bg-white/[0.02] px-3 py-2 text-xs text-muted transition hover:border-brand/50 hover:bg-white/[0.06] hover:text-white"
                     >
                       Call Girls in {city.name}

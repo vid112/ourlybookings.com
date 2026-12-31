@@ -1,4 +1,6 @@
 "use client";
+
+import { profilePath } from "@/lib/profile-path";
 import { AdvertiserWorkspaceAccount } from "./advertiser-workspace";
 import { ConfirmationModal } from "./confirmation-modal";
 import { ConfirmAction, PostTrash } from "./post-trash";
@@ -569,7 +571,7 @@ function DashboardOverview({ data, ads, message, onEdit, onDelete }: {
                   <td>{ad.promotionEndsAt ? <span className="advertiser-row-meta"><CalendarDays size={15} />{dateFormat.format(new Date(ad.promotionEndsAt))}</span> : "—"}</td>
                   <td><div className="advertiser-row-actions">
                     <button type="button" onClick={() => onEdit(ad)} title="Edit post" aria-label={"Edit " + title}><Pencil size={16} /></button>
-                    {ad.status === "PUBLISHED" && ad.slug && <Link href={"/profiles/" + ad.slug} title="View live post" aria-label={"View live post " + title}><Eye size={16} /></Link>}
+                    {ad.status === "PUBLISHED" && ad.slug && <Link href={profilePath({ slug: ad.slug, id: ad.id })} title="View live post" aria-label={"View live post " + title}><Eye size={16} /></Link>}
                     <ConfirmAction label="Move to Trash" question={"Move " + title + " to Trash for 30 days?"} action={() => onDelete(ad)} />
                   </div></td>
                 </tr>;

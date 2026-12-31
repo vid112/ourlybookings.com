@@ -1,10 +1,12 @@
 import { pageMetadata } from "@/lib/page-seo";
 import type { Metadata } from "next";
 import Link from "next/link";
+import { redirect } from "next/navigation";
 import { IndiaBrowseFields } from "@/components/india-location-fields";
 import { Breadcrumbs } from "@/components/breadcrumbs";
 import { ProfileListItem } from "@/components/profile-list-item";
 import { getDirectoryOptions, getDirectoryProfiles } from "@/lib/directory";
+import { resolveDirectoryRoute } from "@/lib/directory-routes";
 import { siteConfig } from "@/lib/site";
 
 const defaultMetadata: Metadata = {
@@ -38,10 +40,19 @@ type Filters = {
 
 export default async function ProfilesPage({ searchParams }: { searchParams: Promise<Filters> }) {
   const filters = await searchParams;
-  const [options, profiles] = await Promise.all([
-    getDirectoryOptions(),
-    getDirectoryProfiles(filters),
-  ]);
+  const options = await getDirectoryOptions();
+  const segments = [filters.state, filters.city, filters.category].filter((value): value is string => Boolean(value));
+  const directoryFilters = ["country", "state", "city", "category"];
+  if (options && segments.length > 0 && (!filters.country || filters.country === "india") &&
+      Object.entries(filters).every(([key, value]) => !value || (typeof value === "string" && directoryFilters.includes(key)))) {
+    const route = resolveDirectoryRoute(segments, options);
+    if (route && route.filters.city === (filters.city || undefined) &&
+        route.filters.state === (filters.state || undefined) &&
+        route.filters.category === (filters.category || undefined)) {
+      redirect(route.canonical);
+    }
+  }
+  const profiles = await getDirectoryProfiles(filters);
   const states = options?.countries.find((country) => country.slug === "india")?.states ?? [];
   const hasFilters = Object.entries(filters).some(([key, value]) => key !== "country" && Boolean(value));
 

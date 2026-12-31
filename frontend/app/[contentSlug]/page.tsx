@@ -1,4 +1,6 @@
 import { pageMetadata } from "@/lib/page-seo";
+import { DirectoryLanding, directoryMetadata } from "@/components/directory-landing";
+import { getDirectoryRoute } from "@/lib/directory-routes";
 import type { Metadata } from "next";
 import Link from "next/link";
 import { notFound } from "next/navigation";
@@ -189,7 +191,11 @@ async function defaultMetadata({ params }: ContentPageProps): Promise<Metadata> 
 export default async function ContentPage({ params }: ContentPageProps) {
   const { contentSlug } = await params;
   const page = pages[contentSlug];
-  if (!page) notFound();
+  if (!page || !Object.hasOwn(pages, contentSlug)) {
+    const route = await getDirectoryRoute(`/${contentSlug}`);
+    if (!route) notFound();
+    return <DirectoryLanding route={route} />;
+  }
 
   return (
     <div className="section-space">
@@ -222,5 +228,10 @@ export default async function ContentPage({ params }: ContentPageProps) {
 
 export async function generateMetadata(props: ContentPageProps) {
   const route = await props.params;
+  if (!Object.hasOwn(pages, route.contentSlug)) {
+    const listing = await getDirectoryRoute(`/${route.contentSlug}`);
+    if (!listing) notFound();
+    return directoryMetadata(listing);
+  }
   return pageMetadata(`/${route.contentSlug}`, await defaultMetadata(props));
 }

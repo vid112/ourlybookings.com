@@ -1,3 +1,4 @@
+import { profilePath } from "@/lib/profile-path";
 import { Mail, Phone, Send } from "lucide-react";
 import Link from "next/link";
 import type { DirectoryProfile } from "@/lib/directory";
@@ -51,7 +52,7 @@ export function ProfileContactActions({
 
   const availableLinks = profile.isDemo ? [] : links.filter((link) => link.href);
   if (compact && !availableLinks.length) {
-    return <Link href={`/profiles/${profile.slug}`} className="col-span-2 inline-flex min-h-11 items-center justify-center rounded-lg border border-brand/45 px-2.5 text-xs font-bold text-brand hover:bg-brand/10 sm:min-h-0 sm:py-2">View</Link>;
+    return <Link href={profilePath(profile)} className="col-span-2 inline-flex min-h-11 items-center justify-center rounded-lg border border-brand/45 px-2.5 text-xs font-bold text-brand hover:bg-brand/10 sm:min-h-0 sm:py-2">View</Link>;
   }
 
   if (profile.isDemo) return null;

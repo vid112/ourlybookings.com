@@ -108,5 +108,5 @@ export const dynamic = "force-dynamic";
 
 export async function generateMetadata(props: { params: Promise<{ slug: string }> }) {
   const route = await props.params;
-  return pageMetadata(`/categories/${route.slug}`, await defaultMetadata(props));
+  return pageMetadata(`/${route.slug}`, await defaultMetadata(props));
 }

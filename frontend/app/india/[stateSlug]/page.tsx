@@ -28,7 +28,7 @@ async function defaultMetadata({ params }: StatePageProps): Promise<Metadata> {
       `${state.name} adult companionship`,
       `independent escorts ${state.name}`,
     ],
-    alternates: { canonical: `/india/${stateSlug}` },
+    alternates: { canonical: `/${stateSlug}` },
     openGraph: {
       title,
       description,
@@ -57,7 +57,7 @@ export default async function StatePage({ params }: StatePageProps) {
       itemListElement: [
         { "@type": "ListItem", "position": 1, "name": "Home", "item": "https://ourlybookings.com" },
         { "@type": "ListItem", "position": 2, "name": "India", "item": "https://ourlybookings.com/india" },
-        { "@type": "ListItem", "position": 3, "name": state.name, "item": `https://ourlybookings.com/india/${state.slug}` },
+        { "@type": "ListItem", "position": 3, "name": state.name, "item": `https://ourlybookings.com/${state.slug}` },
       ],
     },
   };
@@ -93,7 +93,7 @@ export default async function StatePage({ params }: StatePageProps) {
             {state.cities.map((city) => (
               <Link
                 key={city.slug}
-                href={`/india/${state.slug}/${city.slug}`}
+                href={`/${state.slug}/${city.slug}`}
                 className="group flex flex-col justify-between rounded-xl border border-white/10 bg-white/[0.03] p-3.5 transition hover:border-white/30 hover:bg-white/[0.08]"
               >
                 <span className="font-semibold text-white group-hover:text-primary">{city.name}</span>
@@ -131,5 +131,5 @@ export default async function StatePage({ params }: StatePageProps) {
 
 export async function generateMetadata(props: StatePageProps) {
   const route = await props.params;
-  return pageMetadata(`/india/${route.stateSlug}`, await defaultMetadata(props));
+  return pageMetadata(`/${route.stateSlug}`, await defaultMetadata(props));
 }
